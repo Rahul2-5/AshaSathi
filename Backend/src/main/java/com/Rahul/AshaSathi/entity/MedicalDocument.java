@@ -18,6 +18,11 @@ public class MedicalDocument {
     @Column(name = "patient_id")
     private Long patientId;
 
+    // Email of the authenticated user who uploaded this document (JWT subject).
+    // NULL only for legacy rows created before ownership was introduced.
+    @Column(name = "owner_email")
+    private String ownerEmail;
+
     @Column(name = "image_path")
     private String imagePath;
 

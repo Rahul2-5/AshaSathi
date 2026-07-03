@@ -24,7 +24,6 @@ import java.util.List;
  */
 @RestController
 @RequestMapping("/api/medical-documents")
-@CrossOrigin(origins = "*", maxAge = 3600)
 @Slf4j
 @RequiredArgsConstructor
 public class MedicalDocumentController {
@@ -76,6 +75,10 @@ public class MedicalDocumentController {
     public ResponseEntity<MedicalDocumentDTO.ProcessingStatusResponse> processDocument(
             @PathVariable Long id) {
         try {
+            // Verify the caller owns this document BEFORE dispatching: the async
+            // worker thread has no security context to check it later.
+            medicalDocumentService.assertOwnedDocument(id);
+
             // Fire and forget — returns immediately with PROCESSING status
             medicalDocumentService.processDocumentAsync(id);
 
@@ -84,6 +87,9 @@ public class MedicalDocumentController {
             resp.setStatus("PROCESSING");
             resp.setMessage("Document processing started. Poll GET /api/medical-documents/" + id + " for results.");
             return ResponseEntity.accepted().body(resp);
+        } catch (RuntimeException e) {
+            log.warn("Processing rejected for document {}: {}", id, e.getMessage());
+            return ResponseEntity.notFound().build();
         } catch (Exception e) {
             log.error("Failed to trigger processing for document {}: {}", id, e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();

@@ -8,6 +8,7 @@ import com.Rahul.AshaSathi.entity.Family;
 import com.Rahul.AshaSathi.entity.FamilyPatient;
 import com.Rahul.AshaSathi.repository.FamilyRepository;
 import com.Rahul.AshaSathi.repository.FamilyPatientRepository;
+import com.Rahul.AshaSathi.security.CurrentUser;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import lombok.RequiredArgsConstructor;
@@ -43,6 +44,7 @@ public class FamilyService {
             
             // 1. Create family
             Family family = new Family();
+            family.setOwnerEmail(CurrentUser.email());
             family.setHeadOfFamily(request.getFamilyInfo().getHeadOfFamily());
             family.setNumberOfMembers(request.getFamilyInfo().getNumberOfMembers());
             family.setFamilyAddress(request.getFamilyInfo().getFamilyAddress());
@@ -107,47 +109,50 @@ public class FamilyService {
         }
     }
     
+    // All reads/mutations below are scoped to the authenticated caller so one
+    // user can never see or modify another user's families (IDOR protection).
+    // A "not found" is thrown for other users' rows to avoid leaking existence.
+
     /**
-     * Get family details by id
+     * Get family details by id (only if owned by the caller)
      */
     public Family getFamilyById(Long familyId) {
-        return familyRepository.findById(familyId)
+        return familyRepository.findByIdOwned(familyId, CurrentUser.email())
                 .orElseThrow(() -> new RuntimeException("Family not found with id: " + familyId));
     }
 
     /**
-     * Get all families with their members
+     * Get the caller's families with their members
      */
     @Transactional(readOnly = true)
     public List<FamilyDetailsResponseDTO> getAllFamilies() {
-        return familyRepository.findAllByOrderByIdDesc()
+        return familyRepository.findAllOwned(CurrentUser.email())
                 .stream()
                 .map(this::mapFamilyToDetails)
                 .toList();
     }
 
     /**
-     * Get one family details by id
+     * Get one family details by id (only if owned by the caller)
      */
     @Transactional(readOnly = true)
     public FamilyDetailsResponseDTO getFamilyDetailsById(Long familyId) {
-        Family family = familyRepository.findById(familyId)
+        Family family = familyRepository.findByIdOwned(familyId, CurrentUser.email())
                 .orElseThrow(() -> new RuntimeException("Family not found with id: " + familyId));
 
         return mapFamilyToDetails(family);
     }
 
     /**
-     * Delete a family and all linked members
+     * Delete a family and all linked members (only if owned by the caller)
      */
     @Transactional
     public void deleteFamilyById(Long familyId) {
-        if (!familyRepository.existsById(familyId)) {
-            throw new RuntimeException("Family not found with id: " + familyId);
-        }
+        Family family = familyRepository.findByIdOwned(familyId, CurrentUser.email())
+                .orElseThrow(() -> new RuntimeException("Family not found with id: " + familyId));
 
-        patientRepository.deleteByFamilyId(familyId);
-        familyRepository.deleteById(familyId);
+        patientRepository.deleteByFamilyId(family.getId());
+        familyRepository.delete(family);
         log.info("Deleted family and members for familyId={}", familyId);
     }
 

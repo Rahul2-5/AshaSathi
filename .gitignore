@@ -33,11 +33,30 @@ build/
 .vscode/
 
 # Local secrets (do not commit)
-src/main/resources/application-local.properties
-src/main/resources/application-secrets.properties
+# NOTE: match application-secrets.properties in EVERY module, not just root.
+**/application-local.properties
+**/application-secrets.properties
 config/application-secrets.properties
 .env
 .env.*
+
+### Databases (contain patient PHI — never commit) ###
+*.db
+*.sqlite
+*.sqlite3
+data/*.db
+
+### User-uploaded data (patient photos / medical images) ###
+uploads/
+Backend/uploads/
+
+### Python virtualenv ###
+**/.venv/
+**/venv/
+
+### Editor lock/temp files ###
+~$*
+response.txt
 
 ### Python ###
 __pycache__/

@@ -23,7 +23,6 @@ import java.util.List;
 @RequestMapping("/api/families")
 @RequiredArgsConstructor
 @Slf4j
-@CrossOrigin(origins = "*", maxAge = 3600)
 public class FamilyController {
     
     private final FamilyService familyService;
@@ -72,11 +71,12 @@ public class FamilyController {
             }
             
         } catch (Exception e) {
+            // Log the detail server-side; never leak internals to the client.
             log.error("Error during family registration: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(new FamilyRegistrationResponse(
                         null,
-                        "Internal server error: " + e.getMessage(),
+                        "Internal server error",
                         0,
                         "ERROR"
                     ));

@@ -55,6 +55,10 @@ public class MedicalDocumentService {
     @Value("${app.upload.dir:uploads/medical}")
     private String uploadDir;
 
+    // Shared secret sent to the OCR service as X-API-Key (matches OCR_API_KEY there).
+    @Value("${ocr.api.key:}")
+    private String ocrApiKey;
+
     private final RestTemplate restTemplate = new RestTemplate();
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -65,15 +69,31 @@ public class MedicalDocumentService {
      * Processing is triggered asynchronously.
      */
     public MedicalDocumentDTO.DocumentResponse uploadDocument(MultipartFile file, Long patientId) throws IOException {
-        // Save image to disk
-        Path uploadPath = Paths.get(uploadDir);
+        // Save image to disk. Never trust the client-supplied filename: strip any
+        // path components and reduce it to a safe charset so it cannot escape the
+        // upload directory (path traversal) or inject separators.
+        Path uploadPath = Paths.get(uploadDir).toAbsolutePath().normalize();
         Files.createDirectories(uploadPath);
-        String filename = UUID.randomUUID() + "_" + file.getOriginalFilename();
-        Path filePath = uploadPath.resolve(filename);
+
+        String original = file.getOriginalFilename() == null ? "" : file.getOriginalFilename();
+        String baseName = Paths.get(original).getFileName() == null
+                ? "" : Paths.get(original).getFileName().toString();
+        String safeName = baseName.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (safeName.isBlank()) {
+            safeName = "upload";
+        }
+
+        String filename = UUID.randomUUID() + "_" + safeName;
+        Path filePath = uploadPath.resolve(filename).normalize();
+        // Defense-in-depth: ensure the resolved path is still inside uploadPath.
+        if (!filePath.startsWith(uploadPath)) {
+            throw new IOException("Invalid upload path");
+        }
         Files.copy(file.getInputStream(), filePath);
 
         // Create PENDING record
         MedicalDocument doc = new MedicalDocument();
+        doc.setOwnerEmail(com.Rahul.AshaSathi.security.CurrentUser.email());
         doc.setPatientId(patientId);
         doc.setImagePath(filePath.toString());
         doc.setProcessingStatus(MedicalDocument.ProcessingStatus.PENDING);
@@ -183,29 +203,43 @@ public class MedicalDocumentService {
     }
 
     // ─── Get Document ─────────────────────────────────────────────────────────
+    // All reads/mutations below are scoped to the authenticated caller so one
+    // user can never see or modify another user's documents (IDOR protection).
+    // A "not found" is thrown for other users' rows to avoid leaking existence.
+
+    /**
+     * Throws if the document does not exist or is not owned by the caller.
+     * Used by the controller before dispatching async processing (the async
+     * thread has no security context of its own).
+     */
+    @Transactional(readOnly = true)
+    public void assertOwnedDocument(Long id) {
+        documentRepository.findByIdOwned(id, com.Rahul.AshaSathi.security.CurrentUser.email())
+                .orElseThrow(() -> new RuntimeException("Document not found: " + id));
+    }
 
     @Transactional(readOnly = true)
     public MedicalDocumentDTO.DocumentResponse getDocument(Long id) {
-        MedicalDocument doc = documentRepository.findById(id)
+        MedicalDocument doc = documentRepository.findByIdOwned(id, com.Rahul.AshaSathi.security.CurrentUser.email())
                 .orElseThrow(() -> new RuntimeException("Document not found: " + id));
         return toDocumentResponse(doc);
     }
 
     @Transactional(readOnly = true)
     public List<MedicalDocumentDTO.DocumentResponse> getAllDocuments() {
-        return documentRepository.findAllByOrderByCreatedAtDesc()
+        return documentRepository.findAllOwned(com.Rahul.AshaSathi.security.CurrentUser.email())
                 .stream().map(this::toDocumentResponse).collect(Collectors.toList());
     }
 
     @Transactional(readOnly = true)
     public List<MedicalDocumentDTO.DocumentResponse> getDocumentsByPatient(Long patientId) {
-        return documentRepository.findByPatientId(patientId)
+        return documentRepository.findByPatientIdOwned(patientId, com.Rahul.AshaSathi.security.CurrentUser.email())
                 .stream().map(this::toDocumentResponse).collect(Collectors.toList());
     }
 
     @Transactional
     public MedicalDocumentDTO.DocumentResponse assignToPatient(Long docId, Long patientId) {
-        MedicalDocument doc = documentRepository.findById(docId)
+        MedicalDocument doc = documentRepository.findByIdOwned(docId, com.Rahul.AshaSathi.security.CurrentUser.email())
                 .orElseThrow(() -> new RuntimeException("Document not found: " + docId));
         doc.setPatientId(patientId);
         documentRepository.save(doc);
@@ -220,6 +254,9 @@ public class MedicalDocumentService {
 
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+            if (ocrApiKey != null && !ocrApiKey.isBlank()) {
+                headers.set("X-API-Key", ocrApiKey);
+            }
 
             MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
             body.add("file", new FileSystemResource(new File(imagePath)));
@@ -250,6 +287,9 @@ public class MedicalDocumentService {
 
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
+            if (ocrApiKey != null && !ocrApiKey.isBlank()) {
+                headers.set("X-API-Key", ocrApiKey);
+            }
 
             MedicalDocumentDTO.GeminiParseRequest requestBody = new MedicalDocumentDTO.GeminiParseRequest();
             requestBody.setRawText(rawText);
@@ -415,7 +455,7 @@ public class MedicalDocumentService {
     // ─── Delete ──────────────────────────────────────────────────────────────
 
     public void deleteDocument(Long id) {
-        MedicalDocument doc = documentRepository.findById(id)
+        MedicalDocument doc = documentRepository.findByIdOwned(id, com.Rahul.AshaSathi.security.CurrentUser.email())
                 .orElseThrow(() -> new RuntimeException("Document not found: " + id));
         // Delete uploaded image file from disk if present
         if (doc.getImagePath() != null) {
@@ -430,7 +470,10 @@ public class MedicalDocumentService {
     }
 
     public void deleteAllDocuments() {
-        List<MedicalDocument> all = documentRepository.findAll();
+        // Only deletes the caller's own documents (plus unowned legacy rows) —
+        // never other users' data.
+        List<MedicalDocument> all =
+                documentRepository.findAllOwned(com.Rahul.AshaSathi.security.CurrentUser.email());
         for (MedicalDocument doc : all) {
             if (doc.getImagePath() != null) {
                 try {

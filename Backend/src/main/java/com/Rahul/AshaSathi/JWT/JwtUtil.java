@@ -14,6 +14,9 @@ import java.util.function.Function;
 @Component
 public class JwtUtil {
 
+    private static final String INSECURE_DEFAULT_SECRET =
+            "local-development-jwt-secret-change-before-production";
+
     private final SecretKey key;
     private final long expirationTime;
 
@@ -24,6 +27,18 @@ public class JwtUtil {
         byte[] secretBytes = secret.getBytes(StandardCharsets.UTF_8);
         if (secretBytes.length < 32) {
             throw new IllegalStateException("app.jwt.secret must be at least 32 bytes");
+        }
+        // Never boot a deployed instance with the well-known development default:
+        // it is a publicly-known signing key that lets anyone forge tokens.
+        // Heroku sets the DYNO env var, so we treat its presence as "production".
+        if (INSECURE_DEFAULT_SECRET.equals(secret)) {
+            if (System.getenv("DYNO") != null) {
+                throw new IllegalStateException(
+                        "Refusing to start: JWT_SECRET is the insecure development default. " +
+                        "Set a strong JWT_SECRET environment variable (>=32 bytes).");
+            }
+            System.err.println("[WARN] Using the insecure development JWT secret. " +
+                    "Set JWT_SECRET before deploying.");
         }
         this.key = Keys.hmacShaKeyFor(secretBytes);
         this.expirationTime = expirationTime;

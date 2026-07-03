@@ -27,6 +27,11 @@ public class Family {
     
     @Column(nullable = false)
     private String headOfFamily;
+
+    // Email of the authenticated user who registered this family (JWT subject).
+    // NULL only for legacy rows created before ownership was introduced.
+    @Column(name = "owner_email")
+    private String ownerEmail;
     
     @Column(nullable = false)
     private Integer numberOfMembers;
