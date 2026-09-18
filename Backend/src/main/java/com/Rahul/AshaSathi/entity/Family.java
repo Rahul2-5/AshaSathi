@@ -14,7 +14,13 @@ import java.util.List;
  * Represents a family unit
  */
 @Entity
-@Table(name = "families")
+@Table(
+    name = "families",
+    uniqueConstraints = @UniqueConstraint(
+        name = "uk_family_owner_client_request",
+        columnNames = {"owner_email", "client_request_id"}
+    )
+)
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -32,6 +38,10 @@ public class Family {
     // NULL only for legacy rows created before ownership was introduced.
     @Column(name = "owner_email")
     private String ownerEmail;
+
+    // Stable client-generated key used to make offline retries idempotent.
+    @Column(name = "client_request_id")
+    private String clientRequestId;
     
     @Column(nullable = false)
     private Integer numberOfMembers;

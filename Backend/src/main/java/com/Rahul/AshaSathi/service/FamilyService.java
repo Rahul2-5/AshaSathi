@@ -15,9 +15,11 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * ============================================
@@ -39,12 +41,29 @@ public class FamilyService {
      */
     @Transactional
     public FamilyRegistrationResponse registerFamily(FamilyRegistrationRequest request) {
+        final String ownerEmail = CurrentUser.email();
+        final String clientRequestId = request.getFamilyInfo().getClientRequestId() == null
+                ? ""
+                : request.getFamilyInfo().getClientRequestId().trim();
+
+        // A client can retry after a timeout even though the server committed
+        // the first request. Return the original result rather than creating a
+        // duplicate family and members.
+        if (!clientRequestId.isEmpty()) {
+            Optional<Family> existing = familyRepository
+                    .findByOwnerEmailAndClientRequestId(ownerEmail, clientRequestId);
+            if (existing.isPresent()) {
+                return successfulRegistration(existing.get(), request.getPatients());
+            }
+        }
+
         try {
             log.info("Registering family: {}", request.getFamilyInfo().getHeadOfFamily());
             
             // 1. Create family
             Family family = new Family();
-            family.setOwnerEmail(CurrentUser.email());
+            family.setOwnerEmail(ownerEmail);
+            family.setClientRequestId(clientRequestId.isEmpty() ? null : clientRequestId);
             family.setHeadOfFamily(request.getFamilyInfo().getHeadOfFamily());
             family.setNumberOfMembers(request.getFamilyInfo().getNumberOfMembers());
             family.setFamilyAddress(request.getFamilyInfo().getFamilyAddress());
@@ -93,20 +112,47 @@ public class FamilyService {
             log.info("Successfully registered family {} with {} patients", 
                     savedFamily.getId(), patientCount);
             
-            return FamilyRegistrationResponse.builder()
-                    .familyId(savedFamily.getId())
-                    .message("Family registered successfully")
-                    .patientCount(patientCount)
-                    .status("SUCCESS")
-                    .build();
+            return successfulRegistration(savedFamily, patientCount);
                     
         } catch (Exception e) {
+            // A unique-key race means another identical request completed just
+            // before this one. Resolve it as a successful idempotent retry.
+            if (!clientRequestId.isEmpty()) {
+                Optional<Family> existing = familyRepository
+                        .findByOwnerEmailAndClientRequestId(ownerEmail, clientRequestId);
+                if (existing.isPresent()) {
+                    return successfulRegistration(existing.get(), request.getPatients());
+                }
+            }
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             log.error("Error registering family: {}", e.getMessage(), e);
             return FamilyRegistrationResponse.builder()
-                    .message("Error: " + e.getMessage())
+                    .message("Unable to register family")
                     .status("ERROR")
                     .build();
         }
+    }
+
+    private FamilyRegistrationResponse successfulRegistration(
+            Family family,
+            List<?> patients
+    ) {
+        return successfulRegistration(
+                family,
+                patients == null ? 0 : patients.size()
+        );
+    }
+
+    private FamilyRegistrationResponse successfulRegistration(
+            Family family,
+            int patientCount
+    ) {
+        return FamilyRegistrationResponse.builder()
+                .familyId(family.getId())
+                .message("Family registered successfully")
+                .patientCount(patientCount)
+                .status("SUCCESS")
+                .build();
     }
     
     // All reads/mutations below are scoped to the authenticated caller so one

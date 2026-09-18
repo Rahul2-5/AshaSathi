@@ -21,4 +21,9 @@ public interface FamilyRepository extends JpaRepository<Family, Long> {
 
 	@Query("SELECT f FROM Family f WHERE f.ownerEmail = :owner OR f.ownerEmail IS NULL ORDER BY f.id DESC")
 	List<Family> findAllOwned(@Param("owner") String owner);
+
+	Optional<Family> findByOwnerEmailAndClientRequestId(
+			String ownerEmail,
+			String clientRequestId
+	);
 }

@@ -121,6 +121,15 @@
     </dependencies>
 
     <build>
+        <!-- The deployable Spring Boot application lives in Backend/. Keeping
+             this root descriptor pointed at that single source tree ensures
+             `mvn package` and the root Heroku Procfile build the same code. -->
+        <sourceDirectory>Backend/src/main/java</sourceDirectory>
+        <resources>
+            <resource>
+                <directory>Backend/src/main/resources</directory>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>

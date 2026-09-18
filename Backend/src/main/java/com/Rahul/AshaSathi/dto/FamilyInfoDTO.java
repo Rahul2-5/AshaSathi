@@ -16,4 +16,5 @@ public class FamilyInfoDTO {
     private String headOfFamily;
     private Integer numberOfMembers;
     private String familyAddress;
+    private String clientRequestId;
 }
