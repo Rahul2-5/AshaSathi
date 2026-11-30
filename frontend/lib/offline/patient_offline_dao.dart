@@ -1,4 +1,3 @@
-
 import 'package:sqflite/sqflite.dart';
 import 'dart:convert';
 
@@ -245,6 +244,60 @@ class PatientOfflineDao {
     );
   }
 
+  /// Family members are cached in this table for offline display, but are
+  /// submitted through the family endpoint. Once that request succeeds, they
+  /// must leave the patient sync queue even though they have no patient ID.
+  /// Older queued family payloads have no clientTempId, so use the complete
+  /// member identity as a compatibility fallback.
+  Future<void> markFamilyMembersSynced(
+    List<Map<String, dynamic>> members,
+  ) async {
+    if (members.isEmpty) return;
+
+    final db = await _db.database;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final values = <String, Object?>{
+      'syncStatus': SyncStatusOffline.synced,
+      'retryCount': 0,
+      'lastError': null,
+      'conflictServerPayload': null,
+      'updatedAt': now,
+    };
+
+    await db.transaction((txn) async {
+      for (final member in members) {
+        final clientTempId = (member['clientTempId'] ?? '').toString().trim();
+        if (clientTempId.isNotEmpty) {
+          await txn.update(
+            'patients',
+            values,
+            where: 'uuid = ? AND syncStatus = ? AND serverId IS NULL',
+            whereArgs: [clientTempId, SyncStatusOffline.pending],
+          );
+          continue;
+        }
+
+        await txn.update(
+          'patients',
+          values,
+          where: '''
+            syncStatus = ? AND serverId IS NULL
+            AND name = ? AND gender = ? AND age = ?
+            AND dateOfBirth = ? AND phoneNumber = ?
+          ''',
+          whereArgs: [
+            SyncStatusOffline.pending,
+            (member['patientName'] ?? member['name'] ?? '').toString(),
+            (member['gender'] ?? '').toString(),
+            int.tryParse((member['age'] ?? '').toString()) ?? 0,
+            (member['dateOfBirth'] ?? '').toString(),
+            (member['phoneNumber'] ?? '').toString(),
+          ],
+        );
+      }
+    });
+  }
+
   Future<void> markDeleted(int localId) async {
     final db = await _db.database;
     await db.update(
@@ -273,11 +326,7 @@ class PatientOfflineDao {
   /// Hard delete patient from offline storage (used when deleted online)
   Future<void> hardDeleteByUuid(String uuid) async {
     final db = await _db.database;
-    await db.delete(
-      'patients',
-      where: 'uuid = ?',
-      whereArgs: [uuid],
-    );
+    await db.delete('patients', where: 'uuid = ?', whereArgs: [uuid]);
   }
 
   Future<void> updateDescriptionByUuid({
@@ -312,7 +361,9 @@ class PatientOfflineDao {
     int? serverId,
   }) async {
     final db = await _db.database;
-    final nextSyncStatus = markPending ? SyncStatusOffline.pending : SyncStatusOffline.synced;
+    final nextSyncStatus = markPending
+        ? SyncStatusOffline.pending
+        : SyncStatusOffline.synced;
 
     final baseHash = [
       name.trim().toLowerCase(),
@@ -454,4 +505,3 @@ class PatientOfflineDao {
     await db.delete('patients');
   }
 }
-

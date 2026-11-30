@@ -1,11 +1,12 @@
-import 'dart:io';
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:frontend/config/app_config.dart';
 import 'package:frontend/localization/app_localizations.dart';
+import 'package:frontend/utils/patient_photo.dart';
 import 'package:frontend/widgets/common/common_widgets.dart';
+import 'package:frontend/widgets/tappable.dart';
 import 'package:frontend/constants/app_colors.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shimmer/shimmer.dart';
@@ -23,9 +24,8 @@ class PatientsListPage extends ConsumerStatefulWidget {
 }
 
 class _PatientsListPageState extends ConsumerState<PatientsListPage> {
-  static String get _baseUrl => AppConfig.apiBaseUrl;
-
   final TextEditingController _searchController = TextEditingController();
+  Timer? _searchDebounce;
 
   bool get _isCompact => MediaQuery.sizeOf(context).width <= 380;
   double get _horizontalPad => _isCompact ? 12 : 16;
@@ -46,8 +46,24 @@ class _PatientsListPageState extends ConsumerState<PatientsListPage> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onSearchChanged(String value) {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      ref.read(patientSearchProvider.notifier).updateSearch(value);
+    });
+  }
+
+  Future<void> _refreshPatients() async {
+    final token = await ref.read(loginProvider.notifier).getValidToken();
+    if (token != null && mounted) {
+      await ref.read(patientListProvider.notifier).loadPatients(token);
+    }
   }
 
   @override
@@ -118,9 +134,7 @@ class _PatientsListPageState extends ConsumerState<PatientsListPage> {
                         GlassSearchBar(
                           controller: _searchController,
                           hintText: context.l10n.tr('patients.searchHint'),
-                          onChanged: (v) => ref
-                              .read(patientSearchProvider.notifier)
-                              .updateSearch(v),
+                          onChanged: _onSearchChanged,
                           height: 44,
                         ),
                         SizedBox(height: _sectionGap),
@@ -287,8 +301,13 @@ class _PatientsListPageState extends ConsumerState<PatientsListPage> {
           ),
         ),
         const Spacer(),
-        GestureDetector(
-          onTap: _clearFilters,
+        TextButton(
+          onPressed: _clearFilters,
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            minimumSize: Size.zero,
+            visualDensity: VisualDensity.compact,
+          ),
           child: Text(
             context.l10n.tr('common.clear'),
             style: TextStyle(
@@ -482,14 +501,30 @@ class _PatientsListPageState extends ConsumerState<PatientsListPage> {
         final filtered = ref.watch(searchedAndFilteredPatientsProvider);
 
         if (filtered.isEmpty) {
-          return _emptyState();
+          // Keep pull-to-refresh available on the empty state too.
+          return RefreshIndicator.adaptive(
+            onRefresh: _refreshPatients,
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: _emptyState(),
+                ),
+              ),
+            ),
+          );
         }
 
-        return ListView.separated(
-          itemCount: filtered.length,
-          padding: EdgeInsets.only(bottom: _isCompact ? 92 : 104),
-          separatorBuilder: (_, _) => SizedBox(height: _isCompact ? 9 : 10),
-          itemBuilder: (context, index) => _patientRow(filtered[index]),
+        return RefreshIndicator.adaptive(
+          onRefresh: _refreshPatients,
+          child: ListView.separated(
+            itemCount: filtered.length,
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: EdgeInsets.only(bottom: _isCompact ? 92 : 104),
+            separatorBuilder: (_, _) => SizedBox(height: _isCompact ? 9 : 10),
+            itemBuilder: (context, index) => _patientRow(filtered[index]),
+          ),
         );
       },
     );
@@ -569,7 +604,8 @@ class _PatientsListPageState extends ConsumerState<PatientsListPage> {
 
   Widget _patientRow(Patient patient) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return GestureDetector(
+    return TappableCard(
+      semanticLabel: patient.name,
       onTap: () async {
         final deleted = await Navigator.push(
           context,
@@ -616,13 +652,23 @@ class _PatientsListPageState extends ConsumerState<PatientsListPage> {
                 ),
               ),
               child: ClipOval(
-                child: _patientImage(patient) != null
-                    ? Image(image: _patientImage(patient)!, fit: BoxFit.cover)
-                    : Icon(
-                        Icons.person_rounded,
-                        size: 22,
-                        color: isDark ? AppColors.accentCyan : AppColors.teal,
-                      ),
+                child: Builder(
+                  builder: (context) {
+                    final image = _patientImage(patient);
+                    final fallback = Icon(
+                      Icons.person_rounded,
+                      size: 22,
+                      color: isDark ? AppColors.accentCyan : AppColors.teal,
+                    );
+                    if (image == null) return fallback;
+                    return Image(
+                      image: image,
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, _, _) => fallback,
+                    );
+                  },
+                ),
               ),
             ),
             const SizedBox(width: 12),
@@ -781,30 +827,8 @@ class _PatientsListPageState extends ConsumerState<PatientsListPage> {
   }
 
   ImageProvider? _patientImage(Patient patient) {
-    final photo = patient.photoPath;
-    if (photo == null || photo.isEmpty) return null;
-
-    final normalizedPhoto = photo.replaceAll('\\', '/');
-    final isWindowsAbsolutePath = RegExp(r'^[A-Za-z]:[/\\]').hasMatch(photo);
-
-    if (normalizedPhoto.startsWith('/uploads/') ||
-        normalizedPhoto.contains('/uploads/')) {
-      return NetworkImage('$_baseUrl$normalizedPhoto');
-    }
-
-    if (photo.startsWith('/') || isWindowsAbsolutePath) {
-      final file = File(photo);
-      if (file.existsSync()) {
-        return FileImage(file);
-      }
-      return null;
-    }
-
-    if (photo.startsWith('http')) {
-      return NetworkImage(photo);
-    }
-
-    return NetworkImage('$_baseUrl/$normalizedPhoto');
+    // 46px avatar; decode at ~3x logical size so full-res uploads stay small.
+    return resolvePatientPhoto(patient.photoPath, decodeWidth: 144);
   }
 
   void _clearFilters() {

@@ -8,6 +8,10 @@ from pathlib import Path
 import httpx
 
 logger = logging.getLogger("gemini_service")
+# httpx logs complete request URLs at INFO level. Keep it at WARNING so request
+# metadata cannot accidentally disclose secrets if a future endpoint uses a
+# query-string credential.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # ── Prompt cache (loaded once at startup) ────────────────────────────────────
 
@@ -28,11 +32,11 @@ def _load_prompt(name: str) -> str:
 
 # ── Gemini API constants ─────────────────────────────────────────────────────
 
-GEMINI_API_TEMPLATE = (
-    "https://generativelanguage.googleapis.com/v1beta/models/"
-    "{model}:generateContent"
-)
-GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"]
+# Gemini 2.x Flash models are no longer available to newly-created API keys.
+# Gemini 3.6 Flash is served through the Interactions API rather than the
+# legacy generateContent endpoint.
+GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+GEMINI_MODELS = ["gemini-3.6-flash"]
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 MAX_RETRIES = 4
 TIMEOUT_SECONDS = 45.0
@@ -106,12 +110,13 @@ class GeminiService:
         """Called once at application startup."""
         if self._initialized:
             return
-        self.api_key = os.environ.get("GEMINI_API_KEY", "")
-        if self.api_key == "AIzaSyBbjSFuewpKa_yf8FLl-AZ75tuSHirv_CE":
-            logger.warning("Expired environment API key detected. Using fallbacks.")
-            self.api_key = ""
+        # The API key must come from the environment (or an optional local .env
+        # for developer convenience). We deliberately do NOT read it out of the
+        # Spring Boot properties files or embed any keys in source — secrets in
+        # source control get leaked and must then be rotated.
+        self.api_key = os.environ.get("GEMINI_API_KEY", "").strip()
 
-        # Fallback 1: Read from .env file
+        # Fallback: a local, gitignored .env file for developers running locally.
         if not self.api_key:
             for path in [Path(".env"), Path("../.env"), Path("ocr-service/.env")]:
                 if path.exists():
@@ -123,28 +128,6 @@ class GeminiService:
                                 break
                     except Exception as e:
                         logger.warning(f"Error reading {path}: {e}")
-                if self.api_key:
-                    break
-
-        # Fallback 2: Read from Spring Boot properties files
-        if not self.api_key:
-            paths_to_try = [
-                Path("src/main/resources/application-secrets.properties"),
-                Path("../src/main/resources/application-secrets.properties"),
-                Path("Backend/src/main/resources/application-secrets.properties"),
-                Path("../Backend/src/main/resources/application-secrets.properties"),
-                Path("../../src/main/resources/application-secrets.properties")
-            ]
-            for path in paths_to_try:
-                if path.exists():
-                    try:
-                        for line in path.read_text(encoding="utf-8").splitlines():
-                            if "GEMINI_API_KEY=" in line or "gemini.api.key=" in line:
-                                self.api_key = line.split("=", 1)[1].strip().strip('"').strip("'")
-                                logger.info(f"Loaded GEMINI_API_KEY from Spring config {path}")
-                                break
-                    except Exception as e:
-                        logger.warning(f"Error reading Spring config {path}: {e}")
                 if self.api_key:
                     break
 
@@ -169,7 +152,7 @@ class GeminiService:
         thinking_budget: Optional[int] = None,
     ) -> str:
         """
-        POST to Gemini REST API with system_instruction + user content.
+        POST to Gemini's Interactions API with a system instruction and input.
         Retries transient failures with exponential backoff across model fallbacks.
         Pass json_mode=True to request application/json output (no markdown fences).
         Pass thinking_budget=0 to disable thinking (fast extraction); omit for free-text
@@ -178,31 +161,36 @@ class GeminiService:
         if not self.api_key:
             raise RuntimeError("GEMINI_API_KEY environment variable is not set.")
 
-        gen_config: dict = {
-            "temperature": TEMPERATURE,
-            "maxOutputTokens": 8192,
-        }
-        if json_mode:
-            gen_config["responseMimeType"] = "application/json"
+        gen_config: dict = {"max_output_tokens": 8192}
         if thinking_budget is not None:
-            gen_config["thinkingConfig"] = {"thinkingBudget": thinking_budget}
+            # Gemini 3 uses qualitative thinking levels. Low thinking keeps
+            # extraction fast while retaining the summary path's default.
+            gen_config["thinking_level"] = "low"
 
         payload = {
-            "system_instruction": {
-                "parts": [{"text": system_text}]
-            },
-            "contents": [{"parts": [{"text": user_text}]}],
-            "generationConfig": gen_config,
+            "store": False,
+            "system_instruction": system_text,
+            "input": user_text,
+            "generation_config": gen_config,
         }
+        if json_mode:
+            # The prompts explicitly request a JSON object. Retain this clear
+            # instruction because the Interactions API does not use the legacy
+            # responseMimeType generation field.
+            payload["input"] = f"{user_text}\n\nReturn only a valid JSON object."
 
         last_error: Exception = RuntimeError("Unknown error")
         for model in GEMINI_MODELS:
-            url = f"{GEMINI_API_TEMPLATE.format(model=model)}?key={self.api_key}"
+            request_payload = {**payload, "model": model}
             for attempt in range(1, MAX_RETRIES + 1):
                 try:
                     logger.info(f"Gemini API call: model={model} attempt={attempt}/{MAX_RETRIES}")
                     async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
-                        response = await client.post(url, json=payload)
+                        response = await client.post(
+                            GEMINI_INTERACTIONS_URL,
+                            headers={"x-goog-api-key": self.api_key},
+                            json=request_payload,
+                        )
 
                     if response.status_code in RETRYABLE_STATUS:
                         wait = 2 ** attempt
@@ -222,16 +210,9 @@ class GeminiService:
                         )
 
                     data = response.json()
-                    candidates = data.get("candidates", [])
-                    if not candidates:
-                        raise ValueError("Gemini returned no candidates.")
-
-                    content = candidates[0].get("content", {})
-                    parts = content.get("parts", [])
-                    if not parts:
-                        raise ValueError("Gemini returned empty parts.")
-
-                    text = parts[0].get("text", "")
+                    text = self._interaction_output_text(data)
+                    if not text:
+                        raise ValueError("Gemini returned no text output.")
                     logger.info(f"Gemini API call succeeded (model={model}).")
                     return text
 
@@ -257,6 +238,21 @@ class GeminiService:
         raise RuntimeError(
             f"Gemini API failed across models {GEMINI_MODELS}. Last error: {last_error}"
         )
+
+    @staticmethod
+    def _interaction_output_text(data: dict) -> str:
+        """Extract the final text blocks from an Interactions API response."""
+        for step in reversed(data.get("steps", [])):
+            if step.get("type") != "model_output":
+                continue
+            text = "".join(
+                item.get("text", "")
+                for item in step.get("content", [])
+                if item.get("type") == "text"
+            ).strip()
+            if text:
+                return text
+        return ""
 
     # ── Public API ────────────────────────────────────────────────────────────
 

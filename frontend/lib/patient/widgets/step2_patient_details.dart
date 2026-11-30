@@ -11,6 +11,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../../widgets/common/common_widgets.dart';
+import '../../widgets/tappable.dart';
 
 class Step2PatientDetails extends ConsumerWidget {
   const Step2PatientDetails({super.key});
@@ -284,7 +285,7 @@ class Step2PatientDetails extends ConsumerWidget {
     return Center(
       child: Column(
         children: [
-          GestureDetector(
+          TappableCard(
             onTap: () => _showImageSourceSheet(context, ref),
             child: Stack(
               alignment: Alignment.bottomRight,
@@ -468,7 +469,7 @@ class Step2PatientDetails extends ConsumerWidget {
           ),
         ),
         const SizedBox(height: 6),
-        GestureDetector(
+        TappableCard(
           onTap: () async {
             final now = DateTime.now();
             final parsed = value.isNotEmpty ? DateTime.tryParse(value) : null;
@@ -585,7 +586,7 @@ class Step2PatientDetails extends ConsumerWidget {
       ),
       child: Column(
         children: [
-          GestureDetector(
+          TappableCard(
             onTap: () {
               final nextIsPregnant = !patient.isPregnant;
               ref.read(addPatientFormProvider.notifier).updatePatient(
@@ -743,7 +744,7 @@ class Step2PatientDetails extends ConsumerWidget {
 
     return Column(
       children: [
-        GestureDetector(
+        TappableCard(
           onTap: () {
             ref.read(addPatientFormProvider.notifier).updatePatient(
               sameAsFamilyAddress: !patient.sameAsFamilyAddress,

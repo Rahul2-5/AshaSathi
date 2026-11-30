@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:frontend/constants/app_colors.dart';
 import 'package:frontend/localization/app_localizations.dart';
 import 'package:frontend/patient/family_model.dart';
+import 'package:frontend/utils/app_snackbar.dart';
 import 'package:shimmer/shimmer.dart';
 
 import '../widgets/common/common_widgets.dart';
@@ -33,6 +34,7 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
   static const Duration _themeTransitionDuration = Duration(milliseconds: 820);
 
   int _currentIndex = 0;
+  late final Set<int> _visitedTabs;
   late final PageController _pageController;
   late final AnimationController _drawerContentController;
   late final Animation<double> _drawerFadeAnimation;
@@ -48,6 +50,11 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
   _FamilyMemberFilter _familyMemberFilter = _FamilyMemberFilter.all;
   _FamilySortBy _familySortBy = _FamilySortBy.newest;
 
+  Widget _lazyTab(int index, Widget Function() builder) {
+    if (!_visitedTabs.contains(index)) return const SizedBox.shrink();
+    return builder();
+  }
+
   Future<void> _loadFamiliesWithValidToken() async {
     final token = await ref.read(loginProvider.notifier).getValidToken();
     if (token != null && token.isNotEmpty) {
@@ -60,6 +67,7 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
   void initState() {
     super.initState();
     _currentIndex = widget.initialIndex.clamp(0, 3);
+    _visitedTabs = {_currentIndex};
     _familySearchController = TextEditingController();
     _pageController = PageController(initialPage: _currentIndex);
     _drawerContentController = AnimationController(
@@ -114,11 +122,13 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
     const lightScaffoldBg = Color(0xFFF3F4F6);
     const darkScaffoldBg = Color(0xFF0F1419);
 
+    // Build tabs lazily: only tabs the user has visited are constructed, so
+    // startup pays for one page instead of four (and their shimmer tickers).
     final pages = [
-      const HomePage(),
-      const AddPatientPageNew(),
-      _buildFamilyTab(),
-      const PhcDashboardPage(),
+      _lazyTab(0, () => const HomePage()),
+      _lazyTab(1, () => const AddPatientPageNew()),
+      _lazyTab(2, _buildFamilyTab),
+      _lazyTab(3, () => const PhcDashboardPage()),
     ];
 
     final scaffold = GradientScaffold(
@@ -185,23 +195,31 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
                     },
                     child: IconButton(
                       onPressed: () {
-                        final box =
-                            buttonContext.findRenderObject() as RenderBox?;
-                        final center = box != null
-                            ? box.localToGlobal(box.size.center(Offset.zero))
-                            : const Offset(0, 0);
-                        final revealCenter =
-                            _lastThemeToggleTapPosition ?? center;
-                        setState(() {
-                          _themeRevealCenter = revealCenter;
-                          _themeRevealColor =
-                              isDark ? darkScaffoldBg : lightScaffoldBg;
-                          _isThemeRevealActive = true;
-                        });
+                        // Skip the circular reveal when the user has asked
+                        // the system to reduce motion.
+                        final reduceMotion =
+                            MediaQuery.of(context).disableAnimations;
+                        if (!reduceMotion) {
+                          final box =
+                              buttonContext.findRenderObject() as RenderBox?;
+                          final center = box != null
+                              ? box.localToGlobal(box.size.center(Offset.zero))
+                              : const Offset(0, 0);
+                          final revealCenter =
+                              _lastThemeToggleTapPosition ?? center;
+                          setState(() {
+                            _themeRevealCenter = revealCenter;
+                            _themeRevealColor =
+                                isDark ? darkScaffoldBg : lightScaffoldBg;
+                            _isThemeRevealActive = true;
+                          });
+                        }
                         themeModeNotifier.setThemeMode(
                           isDark ? ThemeMode.light : ThemeMode.dark,
                         );
-                        _themeRevealController.forward(from: 0);
+                        if (!reduceMotion) {
+                          _themeRevealController.forward(from: 0);
+                        }
                         _lastThemeToggleTapPosition = null;
                       },
                       icon: Icon(
@@ -236,6 +254,8 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
           final patientNotifier = ref.read(patientListProvider.notifier);
           final taskNotifier = ref.read(taskListProvider.notifier);
 
+          if (!mounted) return;
+          setState(() => _visitedTabs.add(index));
           await _pageController.animateToPage(
             index,
             duration: const Duration(milliseconds: 300),
@@ -257,7 +277,10 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
         physics: const NeverScrollableScrollPhysics(),
         onPageChanged: (index) {
           if (!mounted) return;
-          setState(() => _currentIndex = index);
+          setState(() {
+            _currentIndex = index;
+            _visitedTabs.add(index);
+          });
         },
         children: pages,
       ),
@@ -364,7 +387,7 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      'Unable to load families',
+                      context.l10n.tr('family.loadFailed'),
                       style: TextStyle(
                         color: isDark
                             ? const Color(0xFFE6EDF3)
@@ -386,7 +409,7 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
                     const SizedBox(height: 14),
                     ElevatedButton(
                       onPressed: _loadFamiliesWithValidToken,
-                      child: const Text('Retry'),
+                      child: Text(context.l10n.tr('common.retry')),
                     ),
                   ],
                 ),
@@ -419,7 +442,7 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'No family registered yet',
+                      context.l10n.tr('family.emptyTitle'),
                       style: TextStyle(
                         color: isDark
                             ? const Color(0xFFE6EDF3)
@@ -430,7 +453,7 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Register a family from Add Patient to view details here.',
+                      context.l10n.tr('family.emptyBody'),
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: isDark
@@ -447,12 +470,12 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
                           curve: Curves.easeOutCubic,
                         );
                       },
-                      child: const Text('Go to Add Patient'),
+                      child: Text(context.l10n.tr('family.goToAddPatient')),
                     ),
                     const SizedBox(height: 8),
                     TextButton(
                       onPressed: _loadFamiliesWithValidToken,
-                      child: const Text('Refresh families'),
+                      child: Text(context.l10n.tr('family.refresh')),
                     ),
                   ],
                 ),
@@ -540,7 +563,13 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
                 children: [
                   Expanded(
                     child: Text(
-                      'Showing ${filteredFamilies.length} of ${familyState.families.length} families',
+                      context.l10n.tr(
+                        'family.showingCount',
+                        args: {
+                          'shown': filteredFamilies.length.toString(),
+                          'total': familyState.families.length.toString(),
+                        },
+                      ),
                       style: TextStyle(
                         color: isDark
                             ? const Color(0xFF9FB0C0)
@@ -556,18 +585,18 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
                       if (!mounted) return;
                       setState(() => _familySortBy = value);
                     },
-                    itemBuilder: (_) => const [
+                    itemBuilder: (_) => [
                       PopupMenuItem(
                         value: _FamilySortBy.newest,
-                        child: Text('Newest'),
+                        child: Text(context.l10n.tr('patients.newest')),
                       ),
                       PopupMenuItem(
                         value: _FamilySortBy.oldest,
-                        child: Text('Oldest'),
+                        child: Text(context.l10n.tr('patients.oldest')),
                       ),
                       PopupMenuItem(
                         value: _FamilySortBy.nameAZ,
-                        child: Text('Name A-Z'),
+                        child: Text(context.l10n.tr('family.sortNameAZ')),
                       ),
                     ],
                     child: Row(
@@ -721,29 +750,31 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
 
                                           if (!context.mounted) return;
 
-                                          ScaffoldMessenger.of(
-                                            context,
-                                          ).showSnackBar(
-                                            SnackBar(
-                                              content: Text(
-                                                deleted
-                                                    ? 'Family deleted successfully'
-                                                    : 'Unable to delete family',
-                                              ),
-                                              behavior:
-                                                  SnackBarBehavior.floating,
-                                            ),
-                                          );
+                                          if (deleted) {
+                                            AppSnackbar.success(
+                                              context,
+                                              context.l10n
+                                                  .tr('family.deleted'),
+                                            );
+                                          } else {
+                                            AppSnackbar.error(
+                                              context,
+                                              message: context.l10n
+                                                  .tr('family.deleteFailed'),
+                                            );
+                                          }
                                         }
                                       },
-                                      itemBuilder: (_) => const [
+                                      itemBuilder: (_) => [
                                         PopupMenuItem<String>(
                                           value: 'view',
-                                          child: Text('View details'),
+                                          child: Text(context.l10n
+                                              .tr('family.viewDetails')),
                                         ),
                                         PopupMenuItem<String>(
                                           value: 'delete',
-                                          child: Text('Delete family'),
+                                          child: Text(context.l10n
+                                              .tr('family.delete')),
                                         ),
                                       ],
                                     ),
@@ -964,20 +995,28 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
     final result = await showDialog<bool>(
       context: context,
       builder: (context) {
+        final l10n = context.l10n;
         return AlertDialog(
-          title: const Text('Delete Family'),
+          title: Text(l10n.tr('family.deleteTitle')),
           content: Text(
-            'Delete ${family.headOfFamily.isEmpty ? 'this family' : family.headOfFamily} and all members? This action cannot be undone.',
+            l10n.tr(
+              'family.deleteConfirm',
+              args: {
+                'name': family.headOfFamily.isEmpty
+                    ? l10n.tr('family.thisFamily')
+                    : family.headOfFamily,
+              },
+            ),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
+              child: Text(l10n.tr('common.cancel')),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              style: FilledButton.styleFrom(backgroundColor: Colors.red),
-              child: const Text('Delete'),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+              child: Text(l10n.tr('common.delete')),
             ),
           ],
         );

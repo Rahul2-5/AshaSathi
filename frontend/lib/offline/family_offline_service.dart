@@ -5,7 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'app_database_offline.dart';
 
 class FamilyOfflineService {
-  Future<void> saveFamilyOffline({
+  /// Stores a family registration until the backend acknowledges it and
+  /// returns the row ID so callers can remove only this registration later.
+  Future<int> saveFamilyOffline({
     required Map<String, dynamic> familyInfo,
     required List<Map<String, dynamic>> patients,
   }) async {
@@ -19,13 +21,14 @@ class FamilyOfflineService {
       'lastError': null,
     };
 
-    await db.insert(AppDatabaseOffline.pendingFamilyTable, {
+    final localId = await db.insert(AppDatabaseOffline.pendingFamilyTable, {
       'payload': jsonEncode(payload),
       'createdAt': now,
       'syncAttempts': 0,
       'lastError': null,
     });
     debugPrint('[FamilyOfflineService] Saved family offline in SQLite');
+    return localId;
   }
 
   Future<List<Map<String, dynamic>>> getPendingFamilies() async {
@@ -76,6 +79,15 @@ class FamilyOfflineService {
       AppDatabaseOffline.pendingFamilyTable,
       where: 'localId = ?',
       whereArgs: [rows[index]['localId']],
+    );
+  }
+
+  Future<void> deletePendingFamily(int localId) async {
+    final db = await AppDatabaseOffline().database;
+    await db.delete(
+      AppDatabaseOffline.pendingFamilyTable,
+      where: 'localId = ?',
+      whereArgs: [localId],
     );
   }
 

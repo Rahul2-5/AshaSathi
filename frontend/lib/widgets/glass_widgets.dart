@@ -2,6 +2,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:frontend/constants/app_colors.dart';
+import 'package:frontend/localization/app_localizations.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GRADIENT SCAFFOLD  — full-screen mesh gradient background
@@ -572,6 +573,7 @@ class GlassSearchBar extends StatelessWidget {
       child: TextField(
         controller: controller,
         onChanged: onChanged,
+        textInputAction: TextInputAction.search,
         style: TextStyle(
           fontSize: 13,
           color: isDark ? AppColors.lightText : AppColors.darkText,
@@ -584,6 +586,23 @@ class GlassSearchBar extends StatelessWidget {
             color: isDark
                 ? AppColors.lightTextTertiary
                 : AppColors.teal.withValues(alpha: 0.7),
+          ),
+          suffixIcon: ValueListenableBuilder<TextEditingValue>(
+            valueListenable: controller,
+            builder: (context, value, _) {
+              if (value.text.isEmpty) return const SizedBox.shrink();
+              return IconButton(
+                icon: const Icon(Icons.close_rounded, size: 18),
+                tooltip: context.l10n.tr('common.clear'),
+                color: isDark
+                    ? AppColors.lightTextTertiary
+                    : AppColors.darkTextTertiary,
+                onPressed: () {
+                  controller.clear();
+                  onChanged('');
+                },
+              );
+            },
           ),
           hintText: hintText,
           hintStyle: TextStyle(

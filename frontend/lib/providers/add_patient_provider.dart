@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:frontend/patient/add_patient_models.dart';
 import 'package:frontend/services/patient_service.dart';
+import 'package:uuid/uuid.dart';
 
 /// ============================================
 /// PROVIDERS
@@ -558,11 +559,15 @@ class AddPatientNotifier extends StateNotifier<AddPatientFormState> {
       }).toList();
       
       // Format payload
+      final clientRequestId = const Uuid().v4();
       final payload = {
         'familyInfo': {
           'headOfFamily': state.familyInfo.headOfFamily,
           'numberOfMembers': int.parse(state.familyInfo.numberOfMembers),
           'familyAddress': state.familyInfo.familyAddress,
+          // This survives offline retries and makes family registration safe
+          // to repeat if the first response is lost.
+          'clientRequestId': clientRequestId,
         },
         'patients': resolvedPatients
             .map((p) => <String, dynamic>{

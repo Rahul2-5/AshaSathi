@@ -6,7 +6,6 @@ import 'package:frontend/config/app_config.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../patient/family_model.dart';
 import '../patient/patient_model.dart';
@@ -15,6 +14,7 @@ import '../offline/family_cache_service.dart';
 import '../offline/family_offline_service.dart';
 import '../offline/patient_offline_dao.dart';
 import '../offline/patient_offline_entity.dart';
+import '../offline/sync_status_offline.dart';
 
 class PatientService {
   static String get baseUrl => AppConfig.patientsBaseUrl;
@@ -22,6 +22,7 @@ class PatientService {
   final ConnectivityService _connectivity = ConnectivityService();
   final PatientOfflineDao _offlineDao = PatientOfflineDao();
   final FamilyCacheService _familyCache = FamilyCacheService();
+  final FamilyOfflineService _familyOfflineService = FamilyOfflineService();
 
   Future<List<Patient>> getPatients(String token) async {
     final isOnline = await _connectivity.isOnline();
@@ -29,9 +30,19 @@ class PatientService {
     // ===============================
     //  1. LOAD ONLY UNSYNCED OFFLINE PATIENTS (pending, not synced)
     // ===============================
-    final pendingPatients = await _offlineDao.getPending();
-    debugPrint("Loaded ${pendingPatients.length} pending offline patients");
-    final pendingModels = pendingPatients.map((p) {
+    // Family members are submitted through /api/families, not /api/patients.
+    // They have no patient API ID after syncing, but still belong in Recent
+    // Patients, so include every cached record without a server ID. Keep the
+    // original pending-record behavior for local edits of server patients too.
+    final localOnlyPatients = (await _offlineDao.getAll())
+        .where(
+          (patient) =>
+              patient.serverId == null ||
+              patient.syncStatus == SyncStatusOffline.pending,
+        )
+        .toList();
+    debugPrint("Loaded ${localOnlyPatients.length} local-only patients");
+    final localOnlyModels = localOnlyPatients.map((p) {
       return Patient(
         id: p.serverId,
         uuid: p.uuid, // ✅ CRITICAL FIX: must use actual UUID
@@ -49,7 +60,8 @@ class PatientService {
         expectedDeliveryDate: p.expectedDeliveryDate,
         declinedHealthInfo: p.declinedHealthInfo,
         diseases: p.diseases,
-        updatedAt: p.updatedAt, // ✅ Include timestamp for sorting recent patients
+        updatedAt:
+            p.updatedAt, // ✅ Include timestamp for sorting recent patients
       );
     }).toList();
 
@@ -57,8 +69,10 @@ class PatientService {
     // 🔴 2. OFFLINE → RETURN PENDING LOCAL
     // ===============================
     if (!isOnline) {
-      debugPrint("Offline mode: returning ${pendingModels.length} pending unsynced patients");
-      return pendingModels;
+      debugPrint(
+        "Offline mode: returning ${localOnlyModels.length} local-only patients",
+      );
+      return localOnlyModels;
     }
 
     // ===============================
@@ -67,14 +81,14 @@ class PatientService {
     try {
       final res = await http.get(
         Uri.parse(baseUrl),
-        headers: {
-          "Authorization": "Bearer $token",
-        },
+        headers: {"Authorization": "Bearer $token"},
       );
 
       if (res.statusCode != 200) {
-        debugPrint("Backend fetch failed (${res.statusCode}), returning pending patients");
-        return pendingModels;
+        debugPrint(
+          "Backend fetch failed (${res.statusCode}), returning local cache",
+        );
+        return localOnlyModels;
       }
 
       final List data = jsonDecode(res.body);
@@ -114,12 +128,12 @@ class PatientService {
       // Build UUID lookup from pending local patients so we can preserve
       // extended fields (caste, pregnancy, diseases) that the server may not
       // have stored yet (e.g. old server or sync payload gap).
-      final pendingByUuid = <String, Patient>{
-        for (final p in pendingModels) p.uuid: p,
+      final localOnlyByUuid = <String, Patient>{
+        for (final p in localOnlyModels) p.uuid: p,
       };
 
       for (final patient in onlineModels) {
-        final local = pendingByUuid[patient.uuid];
+        final local = localOnlyByUuid[patient.uuid];
         await _offlineDao.upsertSynced(
           PatientOfflineEntity(
             serverId: patient.id,
@@ -133,14 +147,21 @@ class PatientService {
             phoneNumber: patient.phoneNumber,
             photoPath: patient.photoPath,
             // Prefer server value when non-empty; fall back to local pending.
-            caste: patient.caste.isNotEmpty ? patient.caste : (local?.caste ?? ''),
+            caste: patient.caste.isNotEmpty
+                ? patient.caste
+                : (local?.caste ?? ''),
             isPregnant: patient.isPregnant || (local?.isPregnant ?? false),
-            monthsOfPregnancy: patient.monthsOfPregnancy ?? local?.monthsOfPregnancy,
+            monthsOfPregnancy:
+                patient.monthsOfPregnancy ?? local?.monthsOfPregnancy,
             expectedDeliveryDate: patient.expectedDeliveryDate.isNotEmpty
                 ? patient.expectedDeliveryDate
                 : (local?.expectedDeliveryDate ?? ''),
-            declinedHealthInfo: patient.declinedHealthInfo || (local?.declinedHealthInfo ?? false),
-            diseases: patient.diseases.isNotEmpty ? patient.diseases : (local?.diseases ?? {}),
+            declinedHealthInfo:
+                patient.declinedHealthInfo ||
+                (local?.declinedHealthInfo ?? false),
+            diseases: patient.diseases.isNotEmpty
+                ? patient.diseases
+                : (local?.diseases ?? {}),
           ),
         );
       }
@@ -165,20 +186,20 @@ class PatientService {
       final onlineUuids = uniqueOnlineModels.map((p) => p.uuid).toSet();
 
       // Add pending local patients that aren't already in the backend list
-      for (final localPatient in pendingModels) {
+      for (final localPatient in localOnlyModels) {
         if (!onlineUuids.contains(localPatient.uuid)) {
           merged.insert(0, localPatient);
         }
       }
 
       debugPrint(
-        "Merged: ${uniqueOnlineModels.length} backend + ${pendingModels.where((p) => !onlineUuids.contains(p.uuid)).length} pending unsynced local patients",
+        "Merged: ${uniqueOnlineModels.length} backend + ${localOnlyModels.where((p) => !onlineUuids.contains(p.uuid)).length} local-only patients",
       );
 
       return merged;
     } catch (e) {
       debugPrint("Error fetching from backend: $e");
-      return pendingModels;
+      return localOnlyModels;
     }
   }
 
@@ -217,10 +238,12 @@ class PatientService {
         extension = '.jpg';
       }
 
-      final safeId = (patient.uuid.trim().isNotEmpty
-              ? patient.uuid.trim()
-              : (patient.id?.toString() ?? DateTime.now().millisecondsSinceEpoch.toString()))
-          .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+      final safeId =
+          (patient.uuid.trim().isNotEmpty
+                  ? patient.uuid.trim()
+                  : (patient.id?.toString() ??
+                        DateTime.now().millisecondsSinceEpoch.toString()))
+              .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
 
       final localPath = p.join(cacheDir.path, 'patient_$safeId$extension');
       final localFile = File(localPath);
@@ -228,9 +251,7 @@ class PatientService {
       if (!localFile.existsSync()) {
         final photoRes = await http.get(
           uri,
-          headers: {
-            'Authorization': 'Bearer $token',
-          },
+          headers: {'Authorization': 'Bearer $token'},
         );
 
         if (photoRes.statusCode == 200) {
@@ -257,8 +278,11 @@ class PatientService {
       return rawPath;
     }
 
-    if (normalized.startsWith('/uploads/') || normalized.contains('/uploads/')) {
-      return '${AppConfig.apiBaseUrl}$normalized';
+    final legacyPhotoMatch = RegExp(
+      r'(?:^|/)uploads/patients/(\d+)/',
+    ).firstMatch(normalized);
+    if (legacyPhotoMatch != null) {
+      return '${AppConfig.apiBaseUrl}/api/patients/${legacyPhotoMatch.group(1)}/photo';
     }
 
     if (normalized.startsWith('/')) {
@@ -275,8 +299,9 @@ class PatientService {
     Map<String, dynamic> payload,
     String token,
   ) async {
+    int? pendingFamilyLocalId;
     try {
-      debugPrint('Submitting family registration: ${payload.toString()}');
+      debugPrint('Submitting family registration');
       final familyInfo = payload['familyInfo'] as Map<String, dynamic>?;
       final patients = payload['patients'] as List<dynamic>?;
 
@@ -304,8 +329,11 @@ class PatientService {
               isPregnant: rawPatient['isPregnant'] == true,
               monthsOfPregnancy: rawPatient['monthsOfPregnancy'] is int
                   ? rawPatient['monthsOfPregnancy'] as int
-                  : int.tryParse((rawPatient['monthsOfPregnancy'] ?? '').toString()),
-              expectedDeliveryDate: (rawPatient['expectedDeliveryDate'] ?? '').toString(),
+                  : int.tryParse(
+                      (rawPatient['monthsOfPregnancy'] ?? '').toString(),
+                    ),
+              expectedDeliveryDate: (rawPatient['expectedDeliveryDate'] ?? '')
+                  .toString(),
               declinedHealthInfo: rawPatient['declinedHealthInfo'] == true,
               diseases: rawPatient['diseases'] is Map
                   ? Map<String, bool>.from(
@@ -318,20 +346,22 @@ class PatientService {
           );
         }
       }
-      
+
       // 🔴 OFFLINE-FIRST: Save to local storage using FamilyOfflineService
       try {
         if (familyInfo != null && patients != null) {
           // Convert to proper format for FamilyOfflineService
           final patientsMap = List<Map<String, dynamic>>.from(
-            patients.whereType<Map<String, dynamic>>()
+            patients.whereType<Map<String, dynamic>>(),
           );
-          
-          await FamilyOfflineService().saveFamilyOffline(
+
+          pendingFamilyLocalId = await _familyOfflineService.saveFamilyOffline(
             familyInfo: familyInfo,
             patients: patientsMap,
           );
-          debugPrint('✅ Family saved to offline storage via FamilyOfflineService');
+          debugPrint(
+            '✅ Family saved to offline storage via FamilyOfflineService',
+          );
         }
       } catch (e) {
         debugPrint('⚠️ Warning: Could not save family offline: $e');
@@ -345,33 +375,47 @@ class PatientService {
         return true; // Offline save succeeded
       }
 
-      final response = await http.post(
-        Uri.parse('${AppConfig.apiBaseUrl}/api/families'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode(payload),
-      ).timeout(
-        const Duration(seconds: 30),
-        onTimeout: () {
-          throw TimeoutException('Family registration request timed out');
-        },
-      );
+      final response = await http
+          .post(
+            Uri.parse('${AppConfig.apiBaseUrl}/api/families'),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode(payload),
+          )
+          .timeout(
+            const Duration(seconds: 30),
+            onTimeout: () {
+              throw TimeoutException('Family registration request timed out');
+            },
+          );
 
       debugPrint('Family registration response: ${response.statusCode}');
-      
+
       if (response.statusCode == 201 || response.statusCode == 200) {
         debugPrint('✅ Family registered successfully online');
+        await _offlineDao.markFamilyMembersSynced(
+          patients
+                  ?.whereType<Map>()
+                  .map((member) => Map<String, dynamic>.from(member))
+                  .toList() ??
+              const [],
+        );
         // Clear offline records since it's now synced
         try {
-          await FamilyOfflineService().clearPending();
+          if (pendingFamilyLocalId != null) {
+            await _familyOfflineService.deletePendingFamily(
+              pendingFamilyLocalId,
+            );
+          }
         } catch (_) {
           // Ignore errors in cleanup
         }
         return true;
       } else {
         debugPrint('⚠️ Family registration online failed: ${response.body}');
+        debugPrint('Family registration online failed: ${response.statusCode}');
         // Keep in offline storage for retry
         return true; // Already saved offline
       }
@@ -379,8 +423,8 @@ class PatientService {
       debugPrint('Timeout during family registration: ${e.message}');
       // Keep in offline storage for retry
       return true;
-    } catch (e, stackTrace) {
-      debugPrint('Error during family registration: $e\n$stackTrace');
+    } catch (e) {
+      debugPrint('Error during family registration: $e');
       // Keep in offline storage for retry
       return true;
     }
@@ -392,48 +436,13 @@ class PatientService {
     // 🔴 STEP 1: Load pending offline families (always available)
     List<FamilyRecord> pendingOfflineFamilies = [];
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final json = prefs.getString('pending_family_registrations_v1');
-      if (json != null) {
-        final decoded = jsonDecode(json) as List<dynamic>;
-        pendingOfflineFamilies = decoded.asMap().entries.map((entry) {
-          final idx = entry.key;
-          final data = entry.value as Map<String, dynamic>;
-          final familyInfo = data['familyInfo'] as Map<String, dynamic>;
-          final patientsList = (data['patients'] as List<dynamic>? ?? [])
-              .cast<Map<String, dynamic>>()
-              .map((p) => FamilyMemberRecord(
-                id: null,
-                patientName: p['patientName'] ?? '',
-                age: p['age'] ?? 0,
-                dateOfBirth: p['dateOfBirth'] ?? '',
-                gender: p['gender'] ?? 'Female',
-                caste: p['caste'] ?? '',
-                address: p['address'] ?? '',
-                phoneNumber: p['phoneNumber'] ?? '',
-                isPregnant: p['isPregnant'] ?? false,
-                monthsOfPregnancy: p['monthsOfPregnancy'],
-                expectedDeliveryDate: p['expectedDeliveryDate'] ?? '',
-                photoPath: p['photoPath'],
-                diseases: {},
-                declinedHealthInfo: p['declinedHealthInfo'] ?? false,
-                notes: p['notes'] ?? '',
-              ))
-              .toList();
-
-          // Use negative ID to indicate pending offline family
-          return FamilyRecord(
-            id: -(idx + 1), // Negative ID marks as pending
-            headOfFamily: familyInfo['headOfFamily'] ?? '',
-            numberOfMembers: familyInfo['numberOfMembers'] ?? 0,
-            familyAddress: familyInfo['familyAddress'] ?? '',
-            patients: patientsList,
-          );
-        }).toList();
-        debugPrint(
-          '[FamilyService] Loaded ${pendingOfflineFamilies.length} pending offline families',
-        );
-      }
+      final pendingFamilies = await _familyOfflineService.getPendingFamilies();
+      pendingOfflineFamilies = pendingFamilies
+          .map(_pendingFamilyToRecord)
+          .toList(growable: false);
+      debugPrint(
+        '[FamilyService] Loaded ${pendingOfflineFamilies.length} pending offline families',
+      );
     } catch (e) {
       debugPrint('[FamilyService] Error loading pending offline families: $e');
     }
@@ -442,22 +451,24 @@ class PatientService {
     if (!isOnline) {
       // Load previously synced families from cache
       final cachedFamilies = await _familyCache.loadFamilies();
-      
+
       // Deduplicate: pending families take priority, but add unique cached ones
       final dedupedMap = <String, FamilyRecord>{};
-      
+
       // Add cached families first
       for (final cachedFamily in cachedFamilies) {
-        final key = '${cachedFamily.headOfFamily}::${cachedFamily.familyAddress}';
+        final key =
+            '${cachedFamily.headOfFamily}::${cachedFamily.familyAddress}';
         dedupedMap[key] = cachedFamily;
       }
-      
+
       // Override with pending families (they're newer/local-only)
       for (final pendingFamily in pendingOfflineFamilies) {
-        final key = '${pendingFamily.headOfFamily}::${pendingFamily.familyAddress}';
+        final key =
+            '${pendingFamily.headOfFamily}::${pendingFamily.familyAddress}';
         dedupedMap[key] = pendingFamily;
       }
-      
+
       final combined = dedupedMap.values.toList();
       debugPrint(
         'Offline mode: returning ${combined.length} families (${cachedFamilies.length} cached + ${pendingOfflineFamilies.length} pending)',
@@ -467,17 +478,19 @@ class PatientService {
 
     // 🟢 STEP 3: ONLINE → Try to load from backend
     try {
-      final response = await http.get(
-        Uri.parse('${AppConfig.apiBaseUrl}/api/families'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-      ).timeout(const Duration(seconds: 30));
+      final response = await http
+          .get(
+            Uri.parse('${AppConfig.apiBaseUrl}/api/families'),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json',
+            },
+          )
+          .timeout(const Duration(seconds: 30));
 
       if (response.statusCode != 200) {
         final cachedFamilies = await _familyCache.loadFamilies();
-        
+
         // ✅ DEDUP: Remove duplicates before combining pending + cached
         final deduped = <String, FamilyRecord>{};
         for (final family in pendingOfflineFamilies) {
@@ -492,7 +505,7 @@ class PatientService {
             deduped[key] = family;
           }
         }
-        
+
         final combined = deduped.values.toList();
         if (combined.isNotEmpty) {
           debugPrint(
@@ -527,10 +540,10 @@ class PatientService {
       final backendFamilies = deduplicatedBackend.values.toList();
 
       await _familyCache.saveFamilies(backendFamilies);
-      
+
       // 🔗 MERGE: Backend families + any remaining pending that haven't synced
       final merged = <FamilyRecord>[...backendFamilies];
-      
+
       // Create set of backend family identifiers (head name + address for pending dedup)
       final backendFamilyKeys = backendFamilies
           .map((f) => '${f.headOfFamily}::${f.familyAddress}')
@@ -538,7 +551,8 @@ class PatientService {
 
       // Add pending families that aren't already in backend
       for (final pendingFamily in pendingOfflineFamilies) {
-        final key = '${pendingFamily.headOfFamily}::${pendingFamily.familyAddress}';
+        final key =
+            '${pendingFamily.headOfFamily}::${pendingFamily.familyAddress}';
         if (!backendFamilyKeys.contains(key)) {
           merged.insert(0, pendingFamily);
         }
@@ -547,21 +561,13 @@ class PatientService {
       debugPrint(
         '[FamilyService] Returning ${merged.length} merged families (${backendFamilies.length} backend + ${pendingOfflineFamilies.where((p) => !backendFamilyKeys.contains('${p.headOfFamily}::${p.familyAddress}')).length} pending)',
       );
-      
+
       // ✅ FIXED: Clear pending families AFTER successful sync (not just when empty)
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.remove('pending_family_registrations_v1');
-        debugPrint('[FamilyService] Cleared pending families after successful sync');
-      } catch (e) {
-        debugPrint('[FamilyService] Failed to clear pending families: $e');
-      }
-      
       return merged;
     } catch (e, stackTrace) {
       debugPrint('Error fetching families: $e\n$stackTrace');
       final cachedFamilies = await _familyCache.loadFamilies();
-      
+
       // ✅ DEDUP: Remove duplicates before combining pending + cached on error
       final deduped = <String, FamilyRecord>{};
       for (final family in pendingOfflineFamilies) {
@@ -576,7 +582,7 @@ class PatientService {
           deduped[key] = family;
         }
       }
-      
+
       final combined = deduped.values.toList();
       if (combined.isNotEmpty) {
         debugPrint(
@@ -588,6 +594,31 @@ class PatientService {
     }
   }
 
+  FamilyRecord _pendingFamilyToRecord(Map<String, dynamic> data) {
+    final familyInfo = Map<String, dynamic>.from(
+      data['familyInfo'] as Map? ?? const {},
+    );
+    final patients = (data['patients'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map(
+          (patient) => FamilyMemberRecord.fromJson(
+            Map<String, dynamic>.from(patient),
+          ),
+        )
+        .toList(growable: false);
+    final localId = (data['localId'] as num?)?.toInt() ?? 0;
+
+    return FamilyRecord(
+      // Negative IDs reserve this range for un-synced local registrations.
+      id: -(localId + 1),
+      headOfFamily: (familyInfo['headOfFamily'] ?? '').toString(),
+      numberOfMembers:
+          (familyInfo['numberOfMembers'] as num?)?.toInt() ?? patients.length,
+      familyAddress: (familyInfo['familyAddress'] ?? '').toString(),
+      patients: patients,
+    );
+  }
+
   Future<bool> deleteFamily({
     required int familyId,
     required String token,
@@ -596,17 +627,21 @@ class PatientService {
       final isOnline = await _connectivity.isOnline();
       if (!isOnline) {
         await _familyCache.removeFamilyById(familyId);
-        debugPrint('Offline family delete applied to cache for familyId=$familyId');
+        debugPrint(
+          'Offline family delete applied to cache for familyId=$familyId',
+        );
         return true;
       }
 
-      final response = await http.delete(
-        Uri.parse('${AppConfig.apiBaseUrl}/api/families/$familyId'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-      ).timeout(const Duration(seconds: 30));
+      final response = await http
+          .delete(
+            Uri.parse('${AppConfig.apiBaseUrl}/api/families/$familyId'),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json',
+            },
+          )
+          .timeout(const Duration(seconds: 30));
 
       final success = response.statusCode == 200 || response.statusCode == 204;
       if (success) {
@@ -625,19 +660,27 @@ class PatientService {
     required String token,
   }) async {
     try {
-      final url = '${baseUrl.replaceAll('/patients', '').withoutTrailingSlash()}/patients/$patientId';
-      final response = await http.delete(
-        Uri.parse(url),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-      ).timeout(const Duration(seconds: 30));
+      final url =
+          '${baseUrl.replaceAll('/patients', '').withoutTrailingSlash()}/patients/$patientId';
+      final response = await http
+          .delete(
+            Uri.parse(url),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json',
+            },
+          )
+          .timeout(const Duration(seconds: 30));
 
-      if (response.statusCode == 200 || response.statusCode == 204 || response.statusCode == 201) {
+      if (response.statusCode == 200 ||
+          response.statusCode == 204 ||
+          response.statusCode == 201) {
         return {'success': true, 'message': 'Patient deleted successfully'};
       } else {
-        return {'success': false, 'message': 'Failed to delete patient: ${response.statusCode}'};
+        return {
+          'success': false,
+          'message': 'Failed to delete patient: ${response.statusCode}',
+        };
       }
     } catch (e, stackTrace) {
       debugPrint('Error deleting patient: $e\n$stackTrace');

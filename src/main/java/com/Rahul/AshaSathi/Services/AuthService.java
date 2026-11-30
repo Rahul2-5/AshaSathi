@@ -104,7 +104,8 @@ public class AuthService {
                 throw new RuntimeException("GOOGLE_TOKEN_REQUIRED");
             }
         } catch (Exception e) {
-            throw new RuntimeException("GOOGLE_TOKEN_INVALID: " + e.getMessage());
+            // Do not leak the underlying error (URL, token fragments) to the client.
+            throw new RuntimeException("GOOGLE_TOKEN_INVALID");
         }
 
         if (tokenInfo == null) {

@@ -62,7 +62,6 @@ class PatientSyncStatusSnapshot {
   );
 }
 
-
 class PatientSyncService {
   final PatientOfflineDao _dao = PatientOfflineDao();
   final ConnectivityService _connectivity = ConnectivityService();
@@ -71,20 +70,29 @@ class PatientSyncService {
   static final ValueNotifier<PatientSyncStatusSnapshot> syncStatus =
       ValueNotifier<PatientSyncStatusSnapshot>(PatientSyncStatusSnapshot.empty);
 
+  static int _syncStatusRefreshGeneration = 0;
+
   static String get baseUrl => AppConfig.apiBaseUrl;
   bool _syncing = false;
 
   Future<void> refreshSyncStatus() async {
-    final pending = await _dao.getPendingCount();
-    final deleted = await _dao.getDeletedCount();
-    final conflicts = await _dao.getConflictCount();
-    final retryQueue = await _dao.getRetryQueueCount();
+    final generation = ++_syncStatusRefreshGeneration;
+    final counts = await Future.wait([
+      _dao.getPendingCount(),
+      _dao.getDeletedCount(),
+      _dao.getConflictCount(),
+      _dao.getRetryQueueCount(),
+    ]);
+
+    // Home startup and sync completion can refresh concurrently. Ignore an
+    // earlier query that finishes after the current post-sync status.
+    if (generation != _syncStatusRefreshGeneration) return;
 
     syncStatus.value = syncStatus.value.copyWith(
-      pendingCount: pending,
-      deletedCount: deleted,
-      conflictCount: conflicts,
-      retryQueueCount: retryQueue,
+      pendingCount: counts[0],
+      deletedCount: counts[1],
+      conflictCount: counts[2],
+      retryQueueCount: counts[3],
     );
   }
 
@@ -163,7 +171,9 @@ class PatientSyncService {
             localId: patient.localId!,
             serverId: matchedServerId,
             updatedAt: DateTime.now().millisecondsSinceEpoch,
-            baseHash: serverPayload == null ? null : _hashFromServer(serverPayload),
+            baseHash: serverPayload == null
+                ? null
+                : _hashFromServer(serverPayload),
           );
           debugPrint(
             '[PatientSync] reconciled local ${patient.localId} by UUID -> serverId=$matchedServerId',
@@ -198,21 +208,28 @@ class PatientSyncService {
 
         debugPrint('[PatientSync] create patient POST ${createRes.statusCode}');
         if (createRes.statusCode != 200 && createRes.statusCode != 201) {
-          final recoveredServerId = await _findServerIdForLocalPatient(token, patient);
+          final recoveredServerId = await _findServerIdForLocalPatient(
+            token,
+            patient,
+          );
           if (recoveredServerId != null) {
             final serverPayload = serverIndex.byIdPayload[recoveredServerId];
             await _dao.markSynced(
               localId: patient.localId!,
               serverId: recoveredServerId,
               updatedAt: DateTime.now().millisecondsSinceEpoch,
-              baseHash: serverPayload == null ? null : _hashFromServer(serverPayload),
+              baseHash: serverPayload == null
+                  ? null
+                  : _hashFromServer(serverPayload),
             );
             debugPrint(
               '[PatientSync] recovered local ${patient.localId} after create failure -> serverId=$recoveredServerId',
             );
             continue;
           }
-          debugPrint('[PatientSync] failed to create patient ${patient.localId}: ${createRes.statusCode} ${createRes.body}');
+          debugPrint(
+            '[PatientSync] failed to create patient ${patient.localId}: ${createRes.statusCode}',
+          );
           await _dao.markRetryFailure(
             localId: patient.localId!,
             error: 'Create failed (${createRes.statusCode})',
@@ -224,21 +241,28 @@ class PatientSyncService {
         final body = jsonDecode(createRes.body);
         final serverId = _parseServerId(body['id']);
         if (serverId == null) {
-          final recoveredServerId = await _findServerIdForLocalPatient(token, patient);
+          final recoveredServerId = await _findServerIdForLocalPatient(
+            token,
+            patient,
+          );
           if (recoveredServerId != null) {
             final serverPayload = serverIndex.byIdPayload[recoveredServerId];
             await _dao.markSynced(
               localId: patient.localId!,
               serverId: recoveredServerId,
               updatedAt: DateTime.now().millisecondsSinceEpoch,
-              baseHash: serverPayload == null ? null : _hashFromServer(serverPayload),
+              baseHash: serverPayload == null
+                  ? null
+                  : _hashFromServer(serverPayload),
             );
             debugPrint(
               '[PatientSync] recovered local ${patient.localId} after missing id -> serverId=$recoveredServerId',
             );
             continue;
           }
-          debugPrint('[PatientSync] missing server id in create response for local ${patient.localId}');
+          debugPrint(
+            '[PatientSync] missing server id in create response for local ${patient.localId}',
+          );
           await _dao.markRetryFailure(
             localId: patient.localId!,
             error: 'Create response missing server id',
@@ -259,12 +283,16 @@ class PatientSyncService {
               Uri.parse("$baseUrl/api/patients/$serverId/photo"),
             );
             req.headers["Authorization"] = "Bearer $token";
-            req.files.add(await http.MultipartFile.fromPath("photo", localPhotoPath));
+            req.files.add(
+              await http.MultipartFile.fromPath("photo", localPhotoPath),
+            );
 
             final streamed = await req.send();
             final respBody = await streamed.stream.bytesToString();
-            debugPrint('[PatientSync] upload photo status=${streamed.statusCode} body=$respBody');
-            
+            debugPrint(
+              '[PatientSync] upload photo status=${streamed.statusCode} body=$respBody',
+            );
+
             // Update local DB with server photoPath after successful upload
             if (streamed.statusCode == 200) {
               final serverPhotoPath = "/uploads/patients/$serverId/profile.jpg";
@@ -272,31 +300,46 @@ class PatientSyncService {
                 localId: patient.localId!,
                 photoPath: serverPhotoPath,
               );
-              debugPrint('[PatientSync] updated photoPath to $serverPhotoPath for local ${patient.localId}');
+              debugPrint(
+                '[PatientSync] updated photoPath to $serverPhotoPath for local ${patient.localId}',
+              );
 
               // Cache the original file to prevent it from vanishing if the backend resets (Heroku ephemeral storage)
               try {
                 final docsDir = await getApplicationDocumentsDirectory();
-                final cacheDir = Directory(p.join(docsDir.path, 'patient_photo_cache'));
+                final cacheDir = Directory(
+                  p.join(docsDir.path, 'patient_photo_cache'),
+                );
                 if (!cacheDir.existsSync()) {
                   cacheDir.createSync(recursive: true);
                 }
-                final safeId = patient.uuid.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+                final safeId = patient.uuid.trim().replaceAll(
+                  RegExp(r'[^a-zA-Z0-9_-]'),
+                  '_',
+                );
                 String extension = p.extension(serverPhotoPath);
                 if (extension.isEmpty) extension = '.jpg';
-                final cachePath = p.join(cacheDir.path, 'patient_$safeId$extension');
-                
+                final cachePath = p.join(
+                  cacheDir.path,
+                  'patient_$safeId$extension',
+                );
+
                 final originalFile = File(localPhotoPath);
-                if (originalFile.existsSync() && originalFile.path != cachePath) {
+                if (originalFile.existsSync() &&
+                    originalFile.path != cachePath) {
                   await originalFile.copy(cachePath);
-                  debugPrint('[PatientSync] Cached original photo to $cachePath to prevent loss');
+                  debugPrint(
+                    '[PatientSync] Cached original photo to $cachePath to prevent loss',
+                  );
                 }
               } catch (e) {
                 debugPrint('[PatientSync] Failed to cache local photo: $e');
               }
             }
           } catch (e) {
-            debugPrint('[PatientSync] photo upload failed for local ${patient.localId}: $e');
+            debugPrint(
+              '[PatientSync] photo upload failed for local ${patient.localId}: $e',
+            );
           }
         }
 
@@ -307,7 +350,9 @@ class PatientSyncService {
           updatedAt: DateTime.now().millisecondsSinceEpoch,
           baseHash: _hashFromLocal(patient),
         );
-        debugPrint('[PatientSync] marked local ${patient.localId} as synced -> serverId=$serverId');
+        debugPrint(
+          '[PatientSync] marked local ${patient.localId} as synced -> serverId=$serverId',
+        );
       }
 
       // 🔹 DELETE SYNC
@@ -322,9 +367,7 @@ class PatientSyncService {
       await refreshSyncStatus();
       return allSynced;
     } catch (e) {
-      syncStatus.value = syncStatus.value.copyWith(
-        lastError: e.toString(),
-      );
+      syncStatus.value = syncStatus.value.copyWith(lastError: e.toString());
       rethrow;
     } finally {
       _syncing = false;
@@ -405,10 +448,7 @@ class PatientSyncService {
       );
       return true;
     } catch (e) {
-      await _dao.markRetryFailure(
-        localId: localId,
-        error: 'Update error: $e',
-      );
+      await _dao.markRetryFailure(localId: localId, error: 'Update error: $e');
       return false;
     }
   }
@@ -459,9 +499,7 @@ class PatientSyncService {
     await refreshSyncStatus();
   }
 
-  Future<void> resolveConflictKeepServer({
-    required int localId,
-  }) async {
+  Future<void> resolveConflictKeepServer({required int localId}) async {
     final patient = await _dao.getByLocalId(localId);
     if (patient == null) {
       throw Exception('Conflict item not found');
@@ -513,13 +551,14 @@ class PatientSyncService {
     final byUuid = index.byUuid[patient.uuid];
     if (byUuid != null) return byUuid;
 
-    final byFingerprint = index.byFingerprint[_fingerprintFromValues(
-      name: patient.name,
-      phoneNumber: patient.phoneNumber,
-      dateOfBirth: patient.dateOfBirth,
-      gender: patient.gender,
-      age: patient.age,
-    )];
+    final byFingerprint =
+        index.byFingerprint[_fingerprintFromValues(
+          name: patient.name,
+          phoneNumber: patient.phoneNumber,
+          dateOfBirth: patient.dateOfBirth,
+          gender: patient.gender,
+          age: patient.age,
+        )];
     return byFingerprint;
   }
 
@@ -663,11 +702,17 @@ class PatientSyncService {
     return normalized;
   }
 
-  _NormalizedServerPatient? _normalizedServerPayload(Map<String, dynamic> payload) {
+  _NormalizedServerPatient? _normalizedServerPayload(
+    Map<String, dynamic> payload,
+  ) {
     final idRaw = payload['id'];
-    final serverId = idRaw is int ? idRaw : int.tryParse('${payload['id'] ?? ''}');
+    final serverId = idRaw is int
+        ? idRaw
+        : int.tryParse('${payload['id'] ?? ''}');
     final ageRaw = payload['age'];
-    final age = ageRaw is int ? ageRaw : int.tryParse('${payload['age'] ?? ''}');
+    final age = ageRaw is int
+        ? ageRaw
+        : int.tryParse('${payload['age'] ?? ''}');
     if (serverId == null || age == null) return null;
 
     return _NormalizedServerPatient(
@@ -725,8 +770,9 @@ class PatientSyncService {
     required String dateOfBirth,
     bool alreadyNormalizedPhone = false,
   }) {
-    final normalizedPhone =
-        alreadyNormalizedPhone ? phoneNumber : _normalizePhone(phoneNumber);
+    final normalizedPhone = alreadyNormalizedPhone
+        ? phoneNumber
+        : _normalizePhone(phoneNumber);
     final normalizedDob = _normalizeDob(dateOfBirth);
     if (normalizedPhone.isEmpty || normalizedDob.isEmpty) return '';
     return '$normalizedPhone|$normalizedDob';

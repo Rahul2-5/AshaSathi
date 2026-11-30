@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:frontend/config/app_config.dart';
+import 'package:frontend/localization/app_localizations.dart';
 import 'package:frontend/widgets/common/common_widgets.dart';
 import 'package:frontend/constants/app_colors.dart';
 import 'package:http/http.dart' as http;
@@ -390,13 +391,13 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Medical Vision',
+                Text(context.l10n.tr('vision.title'),
                     style: GoogleFonts.outfit(
                       fontSize: 22,
                       fontWeight: FontWeight.w800,
                       color: isDark ? const Color(0xFFE8EEF3) : const Color(0xFF171A1F),
                     )),
-                Text('AI-powered prescription & lab report reader',
+                Text(context.l10n.tr('vision.subtitle'),
                     style: TextStyle(
                       fontSize: 12,
                       color: isDark ? const Color(0xFF9FB0C0) : const Color(0xFF667384),
@@ -406,7 +407,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
           ),
           Semantics(
             button: true,
-            label: 'Medical history',
+            label: context.l10n.tr('vision.historyTooltip'),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(14),
               child: Material(
@@ -441,7 +442,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
               children: [
                 const Icon(Icons.auto_awesome, size: 12, color: Colors.white),
                 const SizedBox(width: 4),
-                Text('Gemini 2.5',
+                Text(context.l10n.tr('vision.aiAssisted'),
                     style: GoogleFonts.outfit(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
@@ -497,7 +498,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                         size: 48,
                         color: isDark ? AppColors.accentCyan : AppColors.teal),
                     const SizedBox(height: 10),
-                    Text('Tap to capture or upload medical document',
+                    Text(context.l10n.tr('vision.captureHint'),
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: isDark
@@ -513,7 +514,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                 Expanded(
                   child: _actionButton(
                     icon: Icons.camera_alt_rounded,
-                    label: 'Camera',
+                    label: context.l10n.tr('vision.camera'),
                     onTap: () => _pickImage(ImageSource.camera),
                     isDark: isDark,
                   ),
@@ -522,7 +523,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                 Expanded(
                   child: _actionButton(
                     icon: Icons.photo_library_rounded,
-                    label: 'Gallery',
+                    label: context.l10n.tr('vision.gallery'),
                     onTap: () => _pickImage(ImageSource.gallery),
                     isDark: isDark,
                   ),
@@ -533,7 +534,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
               const SizedBox(height: 14),
               Semantics(
                 button: true,
-                label: 'Analyze with AI',
+                label: context.l10n.tr('vision.analyze'),
                 child: SizedBox(
                   width: double.infinity,
                   child: ClipRRect(
@@ -567,7 +568,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                               const Icon(Icons.auto_awesome,
                                   color: Colors.white, size: 20),
                               const SizedBox(width: 8),
-                              Text('Analyze with AI',
+                              Text(context.l10n.tr('vision.analyze'),
                                   style: GoogleFonts.outfit(
                                       fontWeight: FontWeight.w700,
                                       fontSize: 16,
@@ -1282,7 +1283,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                     const Icon(Icons.check_circle_rounded,
                         color: Colors.white, size: 22),
                     const SizedBox(width: 10),
-                    Text('Confirm & Save Record',
+                    Text(context.l10n.tr('vision.confirmSave'),
                         style: GoogleFonts.outfit(
                             fontWeight: FontWeight.w800,
                             fontSize: 17,

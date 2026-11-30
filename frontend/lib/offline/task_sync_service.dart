@@ -9,6 +9,7 @@ import 'connectivity_service.dart';
 class TaskSyncService {
   final TaskOfflineDao _dao = TaskOfflineDao();
   final ConnectivityService _connectivity = ConnectivityService();
+  static const _requestTimeout = Duration(seconds: 30);
 
   static String get baseUrl => AppConfig.tasksBaseUrl;
 
@@ -20,6 +21,7 @@ class TaskSyncService {
     final pendingTasks = await _dao.getPendingOrUpdated();
     debugPrint("[TaskSync] Syncing ${pendingTasks.length} pending tasks");
 
+    var allSynced = true;
     for (final task in pendingTasks) {
       try {
         final isCreate = task.serverId == null;
@@ -35,7 +37,7 @@ class TaskSyncService {
                   "description": task.description ?? "",
                   "status": task.status,
                 }),
-              )
+              ).timeout(_requestTimeout)
             : await http.put(
                 Uri.parse("$baseUrl/${task.serverId}"),
                 headers: {
@@ -47,7 +49,7 @@ class TaskSyncService {
                   "description": task.description ?? "",
                   "status": task.status,
                 }),
-              );
+              ).timeout(_requestTimeout);
 
         debugPrint('[TaskSync] POST ${response.statusCode}');
         if (response.statusCode == 200 || response.statusCode == 201 || response.statusCode == 204) {
@@ -66,9 +68,11 @@ class TaskSyncService {
             debugPrint("[TaskSync] Task ${task.localId} updated on server");
           }
         } else {
-          debugPrint('[TaskSync] failed to sync task ${task.localId}: ${response.statusCode} ${response.body}');
+          allSynced = false;
+          debugPrint('[TaskSync] failed to sync task ${task.localId}: ${response.statusCode}');
         }
       } catch (e) {
+        allSynced = false;
         debugPrint("Error syncing task ${task.localId}: $e");
       }
     }
@@ -78,27 +82,32 @@ class TaskSyncService {
     debugPrint("[TaskSync] Syncing ${deletedTasks.length} deleted tasks");
 
     for (final task in deletedTasks) {
-      if (task.serverId == null) continue; // Skip if never synced to server
+      if (task.serverId == null) {
+        await _dao.hardDeleteByUuid(task.uuid);
+        continue;
+      }
 
       try {
         final response = await http.delete(
           Uri.parse("$baseUrl/${task.serverId}"),
           headers: {"Authorization": "Bearer $token"},
-        );
+        ).timeout(_requestTimeout);
 
         if (response.statusCode == 200 || response.statusCode == 204) {
           // Hard delete from local storage after successful deletion on backend
           await _dao.hardDeleteByUuid(task.uuid);
           debugPrint("[TaskSync] Task ${task.uuid} deleted from server");
         } else {
-          debugPrint('[TaskSync] failed to delete task ${task.uuid}: ${response.statusCode} ${response.body}');
+          allSynced = false;
+          debugPrint('[TaskSync] failed to delete task ${task.uuid}: ${response.statusCode}');
         }
       } catch (e) {
+        allSynced = false;
         debugPrint("Error deleting task ${task.uuid}: $e");
       }
     }
 
-    return true;
+    return allSynced;
   }
 
   /// Reset sync: clears all offline task data

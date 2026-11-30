@@ -4,6 +4,7 @@ import 'package:frontend/localization/app_localizations.dart';
 import 'package:frontend/patient/add_patient_models.dart';
 import 'package:frontend/providers/add_patient_provider.dart';
 import '../../widgets/common/common_widgets.dart';
+import '../../widgets/tappable.dart';
 
 class Step3MedicalInfo extends ConsumerWidget {
   const Step3MedicalInfo({super.key});
@@ -124,7 +125,7 @@ class Step3MedicalInfo extends ConsumerWidget {
                       final isSelected =
                           currentPatient.diseases[diseaseKey] ?? false;
 
-                      return GestureDetector(
+                      return TappableCard(
                         onTap: () {
                           ref
                               .read(addPatientFormProvider.notifier)
@@ -341,7 +342,7 @@ class Step3MedicalInfo extends ConsumerWidget {
     final warningBorder = isDark ? const Color(0xFFFB923C) : const Color(0xFFEA580C);
     final warningText = isDark ? const Color(0xFFFED7AA) : const Color(0xFF9A3412);
 
-    return GestureDetector(
+    return TappableCard(
       onTap: () {
         ref.read(addPatientFormProvider.notifier).togglePrivacy();
       },

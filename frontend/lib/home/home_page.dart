@@ -5,8 +5,9 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:frontend/config/app_config.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:frontend/utils/patient_photo.dart';
+import 'package:frontend/widgets/tappable.dart';
 import 'package:frontend/localization/app_localizations.dart';
 import 'package:frontend/widgets/common/common_widgets.dart';
 import 'package:frontend/constants/app_colors.dart';
@@ -186,8 +187,11 @@ class _HomePageState extends ConsumerState<HomePage> {
             ),
           ),
           // Content
-          CustomScrollView(
-            slivers: [
+          RefreshIndicator.adaptive(
+            onRefresh: _refreshDashboard,
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(
                   16,
@@ -263,11 +267,22 @@ class _HomePageState extends ConsumerState<HomePage> {
                   child: _languageSettingsCard(),
                 ),
               ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _refreshDashboard() async {
+    final token = await ref.read(loginProvider.notifier).getValidToken();
+    if (token == null || !mounted) return;
+    await Future.wait<void>([
+      ref.read(patientListProvider.notifier).loadPatients(token),
+      ref.read(taskListProvider.notifier).loadTasks(token),
+      ref.read(dashboardBootstrapProvider.notifier).syncAllIfPossible(),
+    ]);
   }
 
   Widget _welcomeHeader() {
@@ -280,7 +295,9 @@ class _HomePageState extends ConsumerState<HomePage> {
           text: TextSpan(
             children: [
               TextSpan(
-                text: 'Welcome, ',
+                // Reuse the translated greeting; it was authored with a line
+                // break for a stacked layout, but this header is inline.
+                text: '${context.l10n.tr('home.welcome').replaceAll('\n', '').trim()} ',
                 style: GoogleFonts.outfit(
                   fontSize: 32,
                   fontWeight: FontWeight.w700,
@@ -1630,10 +1647,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     final normalizedPhoto = photo.replaceAll('\\', '/');
     final isWindowsAbsolutePath = RegExp(r'^[A-Za-z]:[/\\]').hasMatch(photo);
 
-    ImageProvider? provider;
-    if (normalizedPhoto.contains('/uploads/')) {
-      provider = NetworkImage("${AppConfig.apiBaseUrl}$normalizedPhoto");
-    } else if ((photo.startsWith('/') && !photo.startsWith('/uploads/')) ||
+    if ((photo.startsWith('/') && !normalizedPhoto.contains('uploads/')) ||
         isWindowsAbsolutePath) {
       // Local device path. existsSync() is synchronous disk I/O, so it must
       // never run during build — resolve it once off-frame and cache below.
@@ -1649,12 +1663,10 @@ class _HomePageState extends ConsumerState<HomePage> {
         });
       }
       return null;
-    } else if (photo.startsWith('http')) {
-      provider = NetworkImage(photo);
-    } else {
-      provider = NetworkImage("${AppConfig.apiBaseUrl}/$normalizedPhoto");
     }
 
+    // Server/network path: disk-cached and decoded at avatar size.
+    final provider = resolvePatientPhoto(photo, decodeWidth: 168);
     _imageProviderCache[photo] = provider;
     return provider;
   }
@@ -1853,7 +1865,9 @@ class _HomePageState extends ConsumerState<HomePage> {
                               itemBuilder: (listContext, index) {
                                 final code = supportedLanguageCodes[index];
                                 final isSelected = selectedCode == code;
-                                return GestureDetector(
+                                return TappableCard(
+                                  semanticLabel:
+                                      AppLocalizations.nativeLanguageScripts[code],
                                   onTap: () =>
                                       setSheetState(() => selectedCode = code),
                                   child: AnimatedContainer(

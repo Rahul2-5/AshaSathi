@@ -6,10 +6,12 @@ import 'package:http/http.dart' as http;
 import '../config/app_config.dart';
 import 'connectivity_service.dart';
 import 'family_offline_service.dart';
+import 'patient_offline_dao.dart';
 
 class FamilySyncService {
   final ConnectivityService _connectivity = ConnectivityService();
   final FamilyOfflineService _offlineService = FamilyOfflineService();
+  final PatientOfflineDao _patientOfflineDao = PatientOfflineDao();
 
   Future<int> getPendingFamilyCount() async {
     final pending = await _offlineService.getPendingFamilies();
@@ -31,19 +33,26 @@ class FamilySyncService {
 
     for (final family in pending) {
       try {
-        final response = await http.post(
-          Uri.parse('${AppConfig.apiBaseUrl}/api/families'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-          },
-          body: jsonEncode({
-            'familyInfo': family['familyInfo'],
-            'patients': family['patients'],
-          }),
-        ).timeout(const Duration(seconds: 30));
+        final response = await http
+            .post(
+              Uri.parse('${AppConfig.apiBaseUrl}/api/families'),
+              headers: {
+                'Authorization': 'Bearer $token',
+                'Content-Type': 'application/json',
+              },
+              body: jsonEncode({
+                'familyInfo': family['familyInfo'],
+                'patients': family['patients'],
+              }),
+            )
+            .timeout(const Duration(seconds: 30));
 
         if (response.statusCode == 200 || response.statusCode == 201) {
+          final members = (family['patients'] as List<dynamic>? ?? const [])
+              .whereType<Map>()
+              .map((member) => Map<String, dynamic>.from(member))
+              .toList();
+          await _patientOfflineDao.markFamilyMembersSynced(members);
           successCount++;
           continue;
         }

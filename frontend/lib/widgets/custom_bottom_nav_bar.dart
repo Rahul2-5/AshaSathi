@@ -19,8 +19,17 @@ class CustomBottomNavBar extends ConsumerWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final l10n = context.l10n;
 
+    // Keep the floating pill clear of the system gesture bar on
+    // gesture-navigation devices; 6px alone sits inside the gesture area.
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+
     return Container(
-      margin: const EdgeInsets.only(left: 16, right: 16, bottom: 6, top: 4),
+      margin: EdgeInsets.only(
+        left: 16,
+        right: 16,
+        bottom: 6 + bottomInset,
+        top: 4,
+      ),
       child: GlassContainer(
         borderRadius: BorderRadius.circular(30),
         blur: 24,
@@ -41,9 +50,7 @@ class CustomBottomNavBar extends ConsumerWidget {
               return TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
-                color: isDark
-                    ? const Color(0xFF9AA7B3)
-                    : const Color(0xFF6A7480),
+                color: AppColors.textSecondary(context),
               );
             }),
             iconTheme: WidgetStateProperty.resolveWith((states) {
@@ -54,9 +61,7 @@ class CustomBottomNavBar extends ConsumerWidget {
                 );
               }
               return IconThemeData(
-                color: isDark
-                    ? const Color(0xFF8B99A6)
-                    : const Color(0xFF808B96),
+                color: AppColors.textSecondary(context),
                 size: 24,
               );
             }),
@@ -91,10 +96,10 @@ class CustomBottomNavBar extends ConsumerWidget {
                 selectedIcon: const Icon(Icons.person_add_alt_1),
                 label: l10n.tr('nav.addPatient'),
               ),
-              const NavigationDestination(
-                icon: Icon(Icons.groups_outlined),
-                selectedIcon: Icon(Icons.groups_rounded),
-                label: 'Family',
+              NavigationDestination(
+                icon: const Icon(Icons.groups_outlined),
+                selectedIcon: const Icon(Icons.groups_rounded),
+                label: l10n.tr('nav.family'),
               ),
               NavigationDestination(
                 icon: const Icon(Icons.insert_chart_outlined_rounded),

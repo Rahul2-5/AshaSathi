@@ -37,6 +37,15 @@ class AshaSathiApp extends ConsumerWidget {
       theme: buildLightTheme(),
       darkTheme: buildDarkTheme(),
       scrollBehavior: const AppScrollBehavior(),
+      builder: (context, child) {
+        // Honor system font scaling but cap it: fixed-height surfaces (nav
+        // bar, chips, stat tiles) clip beyond ~1.3x. Raise the cap only after
+        // those adopt intrinsic heights.
+        return MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.3,
+          child: child!,
+        );
+      },
       home: const SplashPage(),
       onGenerateRoute: (settings) {
         if (settings.name == '/main') {

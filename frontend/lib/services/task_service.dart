@@ -138,7 +138,6 @@ class TaskService {
       );
 
       debugPrint("Task creation response: ${response.statusCode}");
-      debugPrint("Response body: ${response.body}");
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         debugPrint("Task created successfully on backend");

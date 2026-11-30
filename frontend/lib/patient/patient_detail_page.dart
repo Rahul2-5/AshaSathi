@@ -1,11 +1,13 @@
-import 'dart:io';
 import 'dart:convert';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:frontend/config/app_config.dart';
 import 'package:frontend/localization/app_localizations.dart';
+import 'package:frontend/utils/app_snackbar.dart';
+import 'package:frontend/utils/patient_photo.dart';
 import 'package:frontend/widgets/common/common_widgets.dart';
+import 'package:frontend/widgets/tappable.dart';
 import 'package:frontend/constants/app_colors.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
@@ -274,46 +276,37 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
 
   Widget _buildPatientImage() {
     final path = _patient.photoPath?.trim();
-    final headers = _imageHeaders;
 
     if (path == null || path.isEmpty) {
       return const Icon(Icons.person, size: 50, color: Colors.grey);
     }
 
-    final normalizedPath = path.replaceAll('\\', '/');
-    final isWindowsAbsolutePath = RegExp(r'^[A-Za-z]:[/\\]').hasMatch(path);
-
-    if ((path.startsWith('/') || isWindowsAbsolutePath) &&
-        File(path).existsSync()) {
-      return Image.file(File(path), fit: BoxFit.cover);
+    // Header photo (~120px circle); decode capped at 3x logical size.
+    final provider = resolvePatientPhoto(
+      path,
+      headers: _imageHeaders,
+      decodeWidth: 360,
+    );
+    if (provider == null) {
+      return const Icon(Icons.broken_image);
     }
 
-    if (normalizedPath.startsWith('uploads/') ||
-        normalizedPath.contains('/uploads/') ||
-        normalizedPath.contains('uploads/')) {
-      final uploadIndex = normalizedPath.indexOf('uploads/');
-      final uploadPath = uploadIndex >= 0
-          ? '/${normalizedPath.substring(uploadIndex)}'
-          : normalizedPath;
-
-      return Image.network(
-        "$baseUrl$uploadPath",
-        fit: BoxFit.cover,
-        headers: headers,
-        errorBuilder: (_, error, stackTrace) => const Icon(Icons.broken_image),
-      );
-    }
-
-    if (path.startsWith('http://') || path.startsWith('https://')) {
-      return Image.network(
-        path,
-        fit: BoxFit.cover,
-        headers: headers,
-        errorBuilder: (_, error, stackTrace) => const Icon(Icons.broken_image),
-      );
-    }
-
-    return const Icon(Icons.broken_image);
+    return Image(
+      image: provider,
+      fit: BoxFit.cover,
+      gaplessPlayback: true,
+      semanticLabel: _patient.name,
+      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+        if (wasSynchronouslyLoaded) return child;
+        return AnimatedOpacity(
+          opacity: frame == null ? 0 : 1,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+          child: child,
+        );
+      },
+      errorBuilder: (_, _, _) => const Icon(Icons.broken_image),
+    );
   }
 
   // ================= INFO =================
@@ -327,7 +320,7 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
         // DEMOGRAPHICS SECTION
         _sectionCard(
           context,
-          title: 'Demographics',
+          title: context.l10n.tr('patient.demographics'),
           child: Column(
             children: [
               Row(
@@ -677,7 +670,7 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Abnormal Lab Results',
+                        Text(context.l10n.tr('patient.abnormalLabResults'),
                             style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
@@ -754,7 +747,8 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
             // ── View all history link ─────────────────────────────────────
             if (docs.length > 1) ...[
               const SizedBox(height: 12),
-              GestureDetector(
+              TappableCard(
+                semanticLabel: 'View all ${docs.length} scans',
                 onTap: () =>
                     Navigator.pushNamed(context, '/medical-vision-history'),
                 child: Row(
@@ -1628,13 +1622,13 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
       });
       patientNotifier.upsertPatient(_patient);
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Patient details updated successfully')),
-      );
+      AppSnackbar.success(context, context.l10n.tr('patient.updateSuccess'));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to update patient details: $e')),
+      AppSnackbar.error(
+        context,
+        message: context.l10n.tr('patient.updateFailed'),
+        cause: e,
       );
     }
   }
@@ -1782,7 +1776,6 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
       debugPrint("Attempting DELETE: $url");
       debugPrint("Patient ID: ${_patient.id}");
       if (token == null || token.isEmpty) return false;
-      debugPrint("Token: ${token.substring(0, 10)}...");
 
       final res = await http.delete(
         Uri.parse(url),
@@ -1790,8 +1783,6 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
       );
 
       debugPrint("Delete response status: ${res.statusCode}");
-      debugPrint("Delete response headers: ${res.headers}");
-      debugPrint("Delete response body: ${res.body}");
 
       if (res.statusCode == 200 ||
           res.statusCode == 204 ||
@@ -1846,15 +1837,10 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
       patientNotifier.removePatientByUuid(_patient.uuid);
 
       if (!context.mounted) return false;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            context.l10n.tr(
-              'patient.errorDeleting',
-              args: {'error': e.toString()},
-            ),
-          ),
-        ),
+      AppSnackbar.error(
+        context,
+        message: context.l10n.tr('patient.markedDeletion'),
+        cause: e,
       );
       return true;
     }

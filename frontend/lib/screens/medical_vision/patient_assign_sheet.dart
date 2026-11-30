@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:frontend/constants/app_colors.dart';
+import 'package:frontend/localization/app_localizations.dart';
+import 'package:frontend/utils/app_snackbar.dart';
 import 'package:frontend/patient/patient_model.dart';
 import 'package:frontend/providers/patient_provider.dart';
 import 'package:frontend/screens/medical_vision/medical_vision_api.dart';
@@ -59,10 +61,10 @@ class _PatientAssignSheetState extends ConsumerState<_PatientAssignSheet> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _submitting = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-            content: Text('Could not save: $e'),
-            behavior: SnackBarBehavior.floating),
+      AppSnackbar.error(
+        context,
+        message: context.l10n.tr('vision.saveFailed'),
+        cause: e,
       );
     }
   }
@@ -103,7 +105,7 @@ class _PatientAssignSheetState extends ConsumerState<_PatientAssignSheet> {
                       color: Color(0xFF14B8A6)),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: Text('Whose report is this?',
+                    child: Text(context.l10n.tr('vision.assignTitle'),
                         style: GoogleFonts.outfit(
                             fontSize: 18,
                             fontWeight: FontWeight.w800,
@@ -138,13 +140,13 @@ class _PatientAssignSheetState extends ConsumerState<_PatientAssignSheet> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text("Don't assign — just a test",
+                            Text(context.l10n.tr('vision.dontAssign'),
                                 style: GoogleFonts.outfit(
                                     fontWeight: FontWeight.w700,
                                     color: isDark
                                         ? const Color(0xFFE8EEF3)
                                         : const Color(0xFF171A1F))),
-                            Text('Save the scan without linking it to a patient',
+                            Text(context.l10n.tr('vision.saveUnlinked'),
                                 style: TextStyle(
                                     fontSize: 12,
                                     color: isDark
@@ -165,7 +167,7 @@ class _PatientAssignSheetState extends ConsumerState<_PatientAssignSheet> {
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
               child: Row(
                 children: [
-                  Text('Or assign to a patient',
+                  Text(context.l10n.tr('vision.assignToPatient'),
                       style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
@@ -215,7 +217,7 @@ class _PatientAssignSheetState extends ConsumerState<_PatientAssignSheet> {
                           shrinkWrap: true,
                           padding: const EdgeInsets.fromLTRB(12, 4, 12, 20),
                           itemCount: patients.length,
-                          separatorBuilder: (_, __) =>
+                          separatorBuilder: (_, _) =>
                               const SizedBox(height: 4),
                           itemBuilder: (_, i) =>
                               _patientTile(patients[i], isDark),

@@ -55,9 +55,8 @@ ThemeData buildLightTheme() {
         borderRadius: BorderRadius.circular(18),
         borderSide: const BorderSide(color: Color(0xFF14A7A0), width: 1.6),
       ),
-      hintStyle: TextStyle(
-        color: const Color(0xFF8A9BB0).withValues(alpha: 0.8),
-      ),
+      // ≥4.5:1 against the near-white input fill (was #8A9BB0 @ 80% ≈ 2.6:1).
+      hintStyle: const TextStyle(color: Color(0xFF5E6E80)),
     ),
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(
@@ -188,7 +187,8 @@ ThemeData buildDarkTheme() {
         borderRadius: BorderRadius.circular(18),
         borderSide: const BorderSide(color: Color(0xFF2ED1B0), width: 1.6),
       ),
-      hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.35)),
+      // Was white @ 35% — below 3:1 on the dark input fill.
+      hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.55)),
     ),
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(

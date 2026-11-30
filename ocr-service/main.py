@@ -2,7 +2,8 @@ import os
 import shutil
 import uuid
 import logging
-from fastapi import FastAPI, UploadFile, File, HTTPException
+import secrets
+from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 
 from services.ocr_service import OCRService
@@ -30,16 +31,47 @@ app = FastAPI(
 )
 
 # ── CORS ──────────────────────────────────────────────────────────────────────
+# This service is only called server-to-server by the Spring Boot backend, so we
+# do not need to allow browser origins at all. Restrict to an explicit allowlist
+# (comma-separated OCR_ALLOWED_ORIGINS env var) instead of "*", and never combine
+# a wildcard with allow_credentials (which browsers reject and is unsafe).
+_allowed_origins = [
+    o.strip()
+    for o in os.environ.get("OCR_ALLOWED_ORIGINS", "").split(",")
+    if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_origins=_allowed_origins,
+    allow_credentials=False,
+    allow_methods=["POST", "GET"],
     allow_headers=["*"],
 )
 
 UPLOAD_DIR = "uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+
+# ── Shared-secret auth ─────────────────────────────────────────────────────────
+# This service is only called server-to-server by the Spring Boot backend. We
+# require every processing endpoint to present a shared secret in the X-API-Key
+# header, matching the OCR_API_KEY env var. If OCR_API_KEY is unset we log a loud
+# warning and leave the service open (local-dev convenience) — but a deployment
+# MUST set it so the service cannot be abused by anyone who can reach the port.
+_OCR_API_KEY = os.environ.get("OCR_API_KEY", "").strip()
+if not _OCR_API_KEY:
+    logger.warning(
+        "OCR_API_KEY is not set — the OCR service is UNAUTHENTICATED. "
+        "Set OCR_API_KEY (and send it as X-API-Key from the backend) before deploying."
+    )
+
+
+async def require_api_key(x_api_key: str = Header(default="")):
+    """FastAPI dependency enforcing the shared secret when one is configured."""
+    if not _OCR_API_KEY:
+        return
+    if not x_api_key or not secrets.compare_digest(x_api_key, _OCR_API_KEY):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key.")
 
 # ── Singleton service instances ───────────────────────────────────────────────
 ocr_service = OCRService()
@@ -80,7 +112,7 @@ async def health_check():
 # ── OCR Endpoint ──────────────────────────────────────────────────────────────
 
 @app.post("/extract-text", response_model=OCRExtractionResponse)
-async def extract_text(file: UploadFile = File(...)):
+async def extract_text(file: UploadFile = File(...), _: None = Depends(require_api_key)):
     """
     Receive an image file, run PaddleOCR, return extracted text with
     per-line confidence scores and an aggregate document confidence score.
@@ -139,7 +171,7 @@ async def extract_text(file: UploadFile = File(...)):
 # ── Gemini Parse Endpoint ─────────────────────────────────────────────────────
 
 @app.post("/parse-text", response_model=ParseTextResponse)
-async def parse_text(request: ParseTextRequest):
+async def parse_text(request: ParseTextRequest, _: None = Depends(require_api_key)):
     """
     Accept OCR-extracted text, send to Gemini 2.5 Flash, and return
     a structured medical JSON object.
@@ -174,7 +206,9 @@ async def parse_text(request: ParseTextRequest):
 # ── Gemini Full Pipeline Endpoint (OCR + Parse + Summary) ─────────────────────
 
 @app.post("/parse-and-summarize", response_model=GeminiParseResponse)
-async def parse_and_summarize(request: GeminiParseAndSummarizeRequest):
+async def parse_and_summarize(
+    request: GeminiParseAndSummarizeRequest, _: None = Depends(require_api_key)
+):
     """
     Extended endpoint: extract medical data AND generate an AI clinical summary
     and ASHA worker action items — all in a single Gemini call.

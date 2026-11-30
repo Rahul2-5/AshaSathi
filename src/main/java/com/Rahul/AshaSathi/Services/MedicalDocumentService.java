@@ -77,7 +77,8 @@ public class MedicalDocumentService {
             ResponseParser responseParser,
             DrugValidationService drugValidationService,
             LabValidationService labValidationService,
-            @Value("${ocr.service.url:http://localhost:8001}") String ocrServiceUrl) {
+            @Value("${ocr.service.url:http://localhost:8001}") String ocrServiceUrl,
+            @Value("${ocr.api.key:}") String ocrApiKey) {
         this.docRepo               = docRepo;
         this.medicineRepo          = medicineRepo;
         this.labResultRepo         = labResultRepo;
@@ -88,11 +89,15 @@ public class MedicalDocumentService {
         this.labValidationService  = labValidationService;
         this.ocrServiceUrl         = ocrServiceUrl;
 
-        // Build a single reused WebClient for OCR service
-        this.ocrWebClient = WebClient.builder()
+        // Build a single reused WebClient for OCR service. Send the shared secret
+        // as X-API-Key so the (otherwise open) OCR service can authenticate us.
+        WebClient.Builder builder = WebClient.builder()
             .baseUrl(ocrServiceUrl)
-            .codecs(c -> c.defaultCodecs().maxInMemorySize(5 * 1024 * 1024))
-            .build();
+            .codecs(c -> c.defaultCodecs().maxInMemorySize(5 * 1024 * 1024));
+        if (ocrApiKey != null && !ocrApiKey.isBlank()) {
+            builder.defaultHeader("X-API-Key", ocrApiKey);
+        }
+        this.ocrWebClient = builder.build();
     }
 
     // ── Async Pipeline ─────────────────────────────────────────────────────────

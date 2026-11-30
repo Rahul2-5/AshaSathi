@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:frontend/services/auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -131,17 +132,37 @@ class LoginNotifier extends StateNotifier<LoginState> {
     return savedToken;
   }
 
+  // The JWT is a bearer credential, so it lives in the OS keystore/keychain
+  // (encrypted at rest) rather than plain-text SharedPreferences.
+  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
+    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+  );
+
   Future<void> _saveToken(String token) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('auth_token', token);
+    await _secureStorage.write(key: 'auth_token', value: token);
   }
 
   Future<String?> loadSavedToken() async {
+    final token = await _secureStorage.read(key: 'auth_token');
+    if (token != null) {
+      return token;
+    }
+
+    // One-time migration: move any token previously stored in plain-text
+    // SharedPreferences into secure storage, then delete the insecure copy.
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString('auth_token');
+    final legacyToken = prefs.getString('auth_token');
+    if (legacyToken != null && legacyToken.isNotEmpty) {
+      await _secureStorage.write(key: 'auth_token', value: legacyToken);
+      await prefs.remove('auth_token');
+      return legacyToken;
+    }
+    return null;
   }
 
   Future<void> _clearToken() async {
+    await _secureStorage.delete(key: 'auth_token');
+    // Also clear any legacy plain-text copy.
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('auth_token');
   }

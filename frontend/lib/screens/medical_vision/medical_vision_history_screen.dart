@@ -7,6 +7,8 @@ import 'package:frontend/providers/login_provider.dart';
 import 'package:frontend/providers/patient_provider.dart';
 import 'package:frontend/screens/medical_vision/medical_vision_api.dart';
 import 'package:frontend/constants/app_colors.dart';
+import 'package:frontend/localization/app_localizations.dart';
+import 'package:frontend/utils/app_snackbar.dart';
 
 /// Lists every scanned medical document with its AI summary, status, date and
 /// the patient it was assigned to. Tap a card to see the full detail.
@@ -108,7 +110,7 @@ class _MedicalVisionHistoryScreenState
               children: [
                 Row(
                   children: [
-                    Text('Scan History',
+                    Text(context.l10n.tr('vision.historyTitle'),
                         style: GoogleFonts.outfit(
                           fontSize: 22,
                           fontWeight: FontWeight.w800,
@@ -136,7 +138,7 @@ class _MedicalVisionHistoryScreenState
                     ],
                   ],
                 ),
-                Text('All AI-analysed documents',
+                Text(context.l10n.tr('vision.historySubtitle'),
                     style: TextStyle(
                       fontSize: 12,
                       color: isDark
@@ -319,7 +321,7 @@ class _MedicalVisionHistoryScreenState
                               : const Color(0xFF3A5060))),
                 ] else if (doc.processingStatus == 'COMPLETED') ...[
                   const SizedBox(height: 6),
-                  Text('No summary available.',
+                  Text(context.l10n.tr('vision.noSummary'),
                       style: TextStyle(
                           fontSize: 12,
                           fontStyle: FontStyle.italic,
@@ -365,17 +367,18 @@ class _MedicalVisionHistoryScreenState
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Delete scan?'),
-        content: Text('This will permanently delete the scan for "$assignee". This cannot be undone.'),
+        title: Text(context.l10n.tr('vision.deleteScanTitle')),
+        content: Text(context.l10n
+            .tr('vision.deleteScanBody', args: {'assignee': assignee})),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.tr('common.cancel')),
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(foregroundColor: const Color(0xFFEF4444)),
-            child: const Text('Delete'),
+            style: TextButton.styleFrom(foregroundColor: AppColors.danger),
+            child: Text(context.l10n.tr('common.delete')),
           ),
         ],
       ),
@@ -387,23 +390,15 @@ class _MedicalVisionHistoryScreenState
       await deleteDocument(token, doc.id);
       ref.invalidate(medicalDocumentsProvider);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Scan deleted'),
-            behavior: SnackBarBehavior.floating,
-            duration: Duration(seconds: 2),
-          ),
-        );
+        AppSnackbar.success(context, context.l10n.tr('vision.scanDeleted'));
       }
       return true;
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to delete: $e'),
-            behavior: SnackBarBehavior.floating,
-            backgroundColor: const Color(0xFFEF4444),
-          ),
+        AppSnackbar.error(
+          context,
+          message: context.l10n.tr('vision.deleteFailed'),
+          cause: e,
         );
       }
       return false;
@@ -414,17 +409,17 @@ class _MedicalVisionHistoryScreenState
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Delete all scans?'),
-        content: const Text('This will permanently delete every scan in history. This cannot be undone.'),
+        title: Text(context.l10n.tr('vision.deleteAllTitle')),
+        content: Text(context.l10n.tr('vision.deleteAllBody')),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.tr('common.cancel')),
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(foregroundColor: const Color(0xFFEF4444)),
-            child: const Text('Delete All'),
+            style: TextButton.styleFrom(foregroundColor: AppColors.danger),
+            child: Text(context.l10n.tr('vision.deleteAll')),
           ),
         ],
       ),
@@ -436,22 +431,14 @@ class _MedicalVisionHistoryScreenState
       await deleteAllDocuments(token);
       ref.invalidate(medicalDocumentsProvider);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('All scans deleted'),
-            behavior: SnackBarBehavior.floating,
-            duration: Duration(seconds: 2),
-          ),
-        );
+        AppSnackbar.success(context, context.l10n.tr('vision.allScansDeleted'));
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to delete: $e'),
-            behavior: SnackBarBehavior.floating,
-            backgroundColor: const Color(0xFFEF4444),
-          ),
+        AppSnackbar.error(
+          context,
+          message: context.l10n.tr('vision.deleteFailed'),
+          cause: e,
         );
       }
     }

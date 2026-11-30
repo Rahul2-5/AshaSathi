@@ -39,7 +39,7 @@ class _LoginViewState extends ConsumerState<LoginView>
     super.initState();
     _entryController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 700),
+      duration: const Duration(milliseconds: 450),
     );
     _fadeAnim = CurvedAnimation(
       parent: _entryController,

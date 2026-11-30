@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:frontend/localization/app_localizations.dart';
 import 'package:frontend/providers/add_patient_provider.dart';
 import '../../widgets/common/common_widgets.dart';
+import '../../widgets/tappable.dart';
 
 class Step1FamilyInfo extends ConsumerWidget {
   const Step1FamilyInfo({super.key});
@@ -146,7 +147,7 @@ class Step1FamilyInfo extends ConsumerWidget {
   }) {
     final theme = Theme.of(context);
 
-    return GestureDetector(
+    return TappableCard(
       onTap: () => onChanged(!value),
       child: Container(
         padding: const EdgeInsets.all(12),
