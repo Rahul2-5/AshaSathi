@@ -4,6 +4,8 @@ import 'package:http/http.dart' as http;
 import 'package:frontend/config/app_config.dart';
 import 'package:frontend/providers/login_provider.dart';
 
+import 'lab_result_status.dart';
+
 /// Lightweight view of a scanned medical document, used by the history screen.
 class MedicalDocSummary {
   final int id;
@@ -20,6 +22,7 @@ class MedicalDocSummary {
   final int medicineCount;
   final int labCount;
   final bool hasCritical;
+  final int unassessedLabCount;
 
   MedicalDocSummary({
     required this.id,
@@ -36,10 +39,11 @@ class MedicalDocSummary {
     required this.medicineCount,
     required this.labCount,
     required this.hasCritical,
+    this.unassessedLabCount = 0,
   });
 
   factory MedicalDocSummary.fromJson(Map<String, dynamic> j) {
-    final labs = j['labResults'] as List? ?? [];
+    final labs = wireLabRows(j['labResults']);
     return MedicalDocSummary(
       id: j['id'] as int,
       patientId: j['patientId'] as int?,
@@ -54,7 +58,12 @@ class MedicalDocSummary {
       createdAt: j['createdAt']?.toString(),
       medicineCount: (j['medicines'] as List?)?.length ?? 0,
       labCount: labs.length,
-      hasCritical: labs.any((l) => l['severity'] == 'CRITICAL'),
+      hasCritical: labs.any(
+        (lab) => labStatusFromWire(lab['severity']) == 'CRITICAL',
+      ),
+      unassessedLabCount: labs
+          .where((lab) => labStatusFromWire(lab['severity']) == unassessedLabStatus)
+          .length,
     );
   }
 }
@@ -115,6 +124,7 @@ class PatientDocHighlight {
   final String? createdAt;
   final List<String> medicineNames;
   final List<LabHighlight> abnormalLabs;
+  final int unassessedLabCount;
 
   const PatientDocHighlight({
     required this.id,
@@ -126,6 +136,7 @@ class PatientDocHighlight {
     this.createdAt,
     required this.medicineNames,
     required this.abnormalLabs,
+    this.unassessedLabCount = 0,
   });
 
   factory PatientDocHighlight.fromJson(Map<String, dynamic> j) {
@@ -133,14 +144,18 @@ class PatientDocHighlight {
         .map((m) => (m['medicineName'] as String?) ?? '')
         .where((n) => n.isNotEmpty)
         .toList();
-    final labs = (j['labResults'] as List? ?? [])
-        .where((l) =>
-            const ['CRITICAL', 'HIGH', 'LOW'].contains(l['severity']))
+    final results = wireLabRows(j['labResults']);
+    final labs = results
+        .where(
+          (lab) => const ['CRITICAL', 'HIGH', 'LOW'].contains(
+            labStatusFromWire(lab['severity']),
+          ),
+        )
         .map((l) => LabHighlight(
-              testName: l['testName'] ?? '',
-              value: l['value'] ?? '',
-              unit: l['unit'] ?? '',
-              severity: l['severity'] ?? '',
+              testName: l['testName']?.toString() ?? '',
+              value: l['value']?.toString() ?? '',
+              unit: l['unit']?.toString() ?? '',
+              severity: labStatusFromWire(l['severity']),
             ))
         .toList();
     return PatientDocHighlight(
@@ -153,6 +168,9 @@ class PatientDocHighlight {
       createdAt: j['createdAt']?.toString(),
       medicineNames: List<String>.from(meds),
       abnormalLabs: List<LabHighlight>.from(labs),
+      unassessedLabCount: results
+          .where((lab) => labStatusFromWire(lab['severity']) == unassessedLabStatus)
+          .length,
     );
   }
 }

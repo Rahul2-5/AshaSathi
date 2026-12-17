@@ -4,6 +4,11 @@ class AppColors {
   // Brand colors
   static const Color teal = Color(0xFF14A7A0);
   static const Color accentCyan = Color(0xFF2ED1B0);
+  // Saturated enough for the brand, dark enough for white action text.
+  static const List<Color> primaryActionGradient = [
+    Color(0xFF006D63),
+    Color(0xFF005A72),
+  ];
 
   // Background colors
   static const Color darkBg1 = Color(0xFF0B1120);

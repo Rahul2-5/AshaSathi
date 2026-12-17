@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:frontend/localization/app_localizations.dart';
 import 'package:frontend/widgets/common/common_widgets.dart';
 import 'package:frontend/constants/app_colors.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 class PatientSuccessPage extends StatefulWidget {
   const PatientSuccessPage({super.key});
@@ -235,8 +234,7 @@ class _PatientSuccessPageState extends State<PatientSuccessPage>
                       children: [
                         Text(
                           context.l10n.tr('patient.saved'),
-                          style: GoogleFonts.outfit(
-                            fontSize: 24,
+                          style: TextStyle(fontFamily: 'Outfit', fontSize: 24,
                             fontWeight: FontWeight.w800,
                             color: isDark
                                 ? const Color(0xFFE6EDF3)

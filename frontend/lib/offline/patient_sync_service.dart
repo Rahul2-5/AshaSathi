@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'connectivity_service.dart';
 import 'patient_offline_dao.dart';
 import 'patient_offline_entity.dart';
+import 'sync_status_offline.dart';
 
 class PatientSyncStatusSnapshot {
   const PatientSyncStatusSnapshot({
@@ -20,6 +21,7 @@ class PatientSyncStatusSnapshot {
     required this.retryQueueCount,
     this.lastError,
     this.lastAttemptAtMillis,
+    this.lastSuccessAtMillis,
   });
 
   final bool isSyncing;
@@ -29,6 +31,7 @@ class PatientSyncStatusSnapshot {
   final int retryQueueCount;
   final String? lastError;
   final int? lastAttemptAtMillis;
+  final int? lastSuccessAtMillis;
 
   int get totalQueueCount => pendingCount + deletedCount;
 
@@ -40,6 +43,7 @@ class PatientSyncStatusSnapshot {
     int? retryQueueCount,
     String? lastError,
     int? lastAttemptAtMillis,
+    int? lastSuccessAtMillis,
     bool clearError = false,
   }) {
     return PatientSyncStatusSnapshot(
@@ -50,6 +54,7 @@ class PatientSyncStatusSnapshot {
       retryQueueCount: retryQueueCount ?? this.retryQueueCount,
       lastError: clearError ? null : (lastError ?? this.lastError),
       lastAttemptAtMillis: lastAttemptAtMillis ?? this.lastAttemptAtMillis,
+      lastSuccessAtMillis: lastSuccessAtMillis ?? this.lastSuccessAtMillis,
     );
   }
 
@@ -63,8 +68,15 @@ class PatientSyncStatusSnapshot {
 }
 
 class PatientSyncService {
-  final PatientOfflineDao _dao = PatientOfflineDao();
-  final ConnectivityService _connectivity = ConnectivityService();
+  PatientSyncService({
+    PatientOfflineDao? dao,
+    ConnectivityService? connectivity,
+  }) : _dao = dao ?? PatientOfflineDao(),
+       _connectivity = connectivity ?? ConnectivityService();
+
+  final PatientOfflineDao _dao;
+  final ConnectivityService _connectivity;
+  static const _requestTimeout = Duration(seconds: 20);
   static const String _lastSyncMillisKey = 'patient_last_sync_millis';
   static final ValueNotifier<int> syncRevision = ValueNotifier<int>(0);
   static final ValueNotifier<PatientSyncStatusSnapshot> syncStatus =
@@ -73,7 +85,7 @@ class PatientSyncService {
   static int _syncStatusRefreshGeneration = 0;
 
   static String get baseUrl => AppConfig.apiBaseUrl;
-  bool _syncing = false;
+  static bool _syncing = false;
 
   Future<void> refreshSyncStatus() async {
     final generation = ++_syncStatusRefreshGeneration;
@@ -86,6 +98,7 @@ class PatientSyncService {
 
     // Home startup and sync completion can refresh concurrently. Ignore an
     // earlier query that finishes after the current post-sync status.
+    final lastSuccess = await getLastSyncMillis();
     if (generation != _syncStatusRefreshGeneration) return;
 
     syncStatus.value = syncStatus.value.copyWith(
@@ -93,12 +106,14 @@ class PatientSyncService {
       deletedCount: counts[1],
       conflictCount: counts[2],
       retryQueueCount: counts[3],
+      lastSuccessAtMillis: lastSuccess,
     );
   }
 
   /// Reset sync: clears all offline data and resets sync status
   Future<void> resetAllData() async {
     await _dao.clearAllData();
+    ++_syncStatusRefreshGeneration;
     syncStatus.value = PatientSyncStatusSnapshot.empty;
     syncRevision.value = 0;
     final prefs = await SharedPreferences.getInstance();
@@ -109,7 +124,6 @@ class PatientSyncService {
   Future<bool> sync(String token) async {
     if (_syncing) return false;
     _syncing = true;
-    await refreshSyncStatus();
     syncStatus.value = syncStatus.value.copyWith(
       isSyncing: true,
       clearError: true,
@@ -117,6 +131,7 @@ class PatientSyncService {
     );
 
     try {
+      await refreshSyncStatus();
       debugPrint("[PatientSync] checking connectivity...");
       if (!await _connectivity.isOnline()) {
         debugPrint("[PatientSync] offline - skipping");
@@ -126,10 +141,12 @@ class PatientSyncService {
 
       debugPrint("[PatientSync] starting sync");
 
+      final pending = await _dao.getPending();
+      final deleted = await _dao.getDeleted();
+      if (pending.isEmpty && deleted.isEmpty) return true;
       final serverIndex = await _fetchServerPatientsIndex(token);
 
-      // 🔹 CREATE / UPDATE
-      final pending = await _dao.getPending();
+      // CREATE / UPDATE
       debugPrint("[PatientSync] pending patients: ${pending.length}");
       var allPendingSynced = true;
 
@@ -151,82 +168,61 @@ class PatientSyncService {
           continue;
         }
 
-        final matchedServerId =
-            serverIndex.byUuid[patient.uuid] ??
-            serverIndex.byFingerprint[_fingerprintFromValues(
-              name: patient.name,
-              phoneNumber: patient.phoneNumber,
-              dateOfBirth: patient.dateOfBirth,
-              gender: patient.gender,
-              age: patient.age,
-            )] ??
-            serverIndex.byPhoneDob[_phoneDobKey(
-              phoneNumber: patient.phoneNumber,
-              dateOfBirth: patient.dateOfBirth,
-            )] ??
-            serverIndex.byPhone[_normalizePhone(patient.phoneNumber)];
+        // Only the stable client ID proves a previous create is ours.
+        // Phone numbers and dates can be shared by different people.
+        final matchedServerId = serverIndex.byUuid[patient.uuid];
         if (matchedServerId != null) {
-          final serverPayload = serverIndex.byIdPayload[matchedServerId];
+          final serverPayload = serverIndex.byIdPayload[matchedServerId]!;
+          final serverHash = _hashFromServer(serverPayload);
+          if (serverHash != _hashFromLocal(patient)) {
+            await _dao.markConflict(
+              localId: patient.localId!,
+              serverId: matchedServerId,
+              serverPayload: serverPayload,
+              reason: 'Server version differs from this queued change',
+            );
+            allPendingSynced = false;
+            continue;
+          }
           await _dao.markSynced(
             localId: patient.localId!,
             serverId: matchedServerId,
             updatedAt: DateTime.now().millisecondsSinceEpoch,
-            baseHash: serverPayload == null
-                ? null
-                : _hashFromServer(serverPayload),
-          );
-          debugPrint(
-            '[PatientSync] reconciled local ${patient.localId} by UUID -> serverId=$matchedServerId',
+            baseHash: serverHash,
+            expected: patient,
           );
           continue;
         }
 
         // 1) Create patient on server (without photo)
-        final createRes = await http.post(
-          Uri.parse("$baseUrl/api/patients"),
-          headers: {
-            "Authorization": "Bearer $token",
-            "Content-Type": "application/json",
-          },
-          body: jsonEncode({
-            "patientName": patient.name,
-            "gender": patient.gender,
-            "age": patient.age,
-            "dateOfBirth": patient.dateOfBirth,
-            "address": patient.address,
-            "description": patient.description,
-            "phoneNumber": patient.phoneNumber,
-            "clientTempId": patient.uuid,
-            "caste": patient.caste,
-            "isPregnant": patient.isPregnant,
-            "monthsOfPregnancy": patient.monthsOfPregnancy,
-            "expectedDeliveryDate": patient.expectedDeliveryDate,
-            "declinedHealthInfo": patient.declinedHealthInfo,
-            "diseases": patient.diseases,
-          }),
-        );
+        final createRes = await http
+            .post(
+              Uri.parse("$baseUrl/api/patients"),
+              headers: {
+                "Authorization": "Bearer $token",
+                "Content-Type": "application/json",
+              },
+              body: jsonEncode({
+                "patientName": patient.name,
+                "gender": patient.gender,
+                "age": patient.age,
+                "dateOfBirth": patient.dateOfBirth,
+                "address": patient.address,
+                "description": patient.description,
+                "phoneNumber": patient.phoneNumber,
+                "clientTempId": patient.uuid,
+                "caste": patient.caste,
+                "isPregnant": patient.isPregnant,
+                "monthsOfPregnancy": patient.monthsOfPregnancy,
+                "expectedDeliveryDate": patient.expectedDeliveryDate,
+                "declinedHealthInfo": patient.declinedHealthInfo,
+                "diseases": jsonEncode(patient.diseases),
+              }),
+            )
+            .timeout(_requestTimeout);
 
         debugPrint('[PatientSync] create patient POST ${createRes.statusCode}');
         if (createRes.statusCode != 200 && createRes.statusCode != 201) {
-          final recoveredServerId = await _findServerIdForLocalPatient(
-            token,
-            patient,
-          );
-          if (recoveredServerId != null) {
-            final serverPayload = serverIndex.byIdPayload[recoveredServerId];
-            await _dao.markSynced(
-              localId: patient.localId!,
-              serverId: recoveredServerId,
-              updatedAt: DateTime.now().millisecondsSinceEpoch,
-              baseHash: serverPayload == null
-                  ? null
-                  : _hashFromServer(serverPayload),
-            );
-            debugPrint(
-              '[PatientSync] recovered local ${patient.localId} after create failure -> serverId=$recoveredServerId',
-            );
-            continue;
-          }
           debugPrint(
             '[PatientSync] failed to create patient ${patient.localId}: ${createRes.statusCode}',
           );
@@ -241,25 +237,6 @@ class PatientSyncService {
         final body = jsonDecode(createRes.body);
         final serverId = _parseServerId(body['id']);
         if (serverId == null) {
-          final recoveredServerId = await _findServerIdForLocalPatient(
-            token,
-            patient,
-          );
-          if (recoveredServerId != null) {
-            final serverPayload = serverIndex.byIdPayload[recoveredServerId];
-            await _dao.markSynced(
-              localId: patient.localId!,
-              serverId: recoveredServerId,
-              updatedAt: DateTime.now().millisecondsSinceEpoch,
-              baseHash: serverPayload == null
-                  ? null
-                  : _hashFromServer(serverPayload),
-            );
-            debugPrint(
-              '[PatientSync] recovered local ${patient.localId} after missing id -> serverId=$recoveredServerId',
-            );
-            continue;
-          }
           debugPrint(
             '[PatientSync] missing server id in create response for local ${patient.localId}',
           );
@@ -274,9 +251,10 @@ class PatientSyncService {
 
         // 2) If there's a local photo file, upload it to the server endpoint that accepts patientId
         final localPhotoPath = patient.photoPath;
+        String? remotePhotoPath;
         if (localPhotoPath != null &&
             localPhotoPath.trim().isNotEmpty &&
-            File(localPhotoPath).existsSync()) {
+            await File(localPhotoPath).exists()) {
           try {
             final req = http.MultipartRequest(
               "POST",
@@ -287,22 +265,15 @@ class PatientSyncService {
               await http.MultipartFile.fromPath("photo", localPhotoPath),
             );
 
-            final streamed = await req.send();
-            final respBody = await streamed.stream.bytesToString();
+            final streamed = await req.send().timeout(_requestTimeout);
+            await streamed.stream.drain<void>().timeout(_requestTimeout);
             debugPrint(
-              '[PatientSync] upload photo status=${streamed.statusCode} body=$respBody',
+              '[PatientSync] upload photo status=${streamed.statusCode}',
             );
 
             // Update local DB with server photoPath after successful upload
             if (streamed.statusCode == 200) {
-              final serverPhotoPath = "/uploads/patients/$serverId/profile.jpg";
-              await _dao.updatePhotoPathByLocalId(
-                localId: patient.localId!,
-                photoPath: serverPhotoPath,
-              );
-              debugPrint(
-                '[PatientSync] updated photoPath to $serverPhotoPath for local ${patient.localId}',
-              );
+              remotePhotoPath = "/uploads/patients/$serverId/profile.jpg";
 
               // Cache the original file to prevent it from vanishing if the backend resets (Heroku ephemeral storage)
               try {
@@ -310,14 +281,12 @@ class PatientSyncService {
                 final cacheDir = Directory(
                   p.join(docsDir.path, 'patient_photo_cache'),
                 );
-                if (!cacheDir.existsSync()) {
-                  cacheDir.createSync(recursive: true);
-                }
+                await cacheDir.create(recursive: true);
                 final safeId = patient.uuid.trim().replaceAll(
                   RegExp(r'[^a-zA-Z0-9_-]'),
                   '_',
                 );
-                String extension = p.extension(serverPhotoPath);
+                String extension = p.extension(remotePhotoPath);
                 if (extension.isEmpty) extension = '.jpg';
                 final cachePath = p.join(
                   cacheDir.path,
@@ -325,8 +294,8 @@ class PatientSyncService {
                 );
 
                 final originalFile = File(localPhotoPath);
-                if (originalFile.existsSync() &&
-                    originalFile.path != cachePath) {
+                if (originalFile.path != cachePath &&
+                    await originalFile.exists()) {
                   await originalFile.copy(cachePath);
                   debugPrint(
                     '[PatientSync] Cached original photo to $cachePath to prevent loss',
@@ -349,6 +318,8 @@ class PatientSyncService {
           serverId: serverId,
           updatedAt: DateTime.now().millisecondsSinceEpoch,
           baseHash: _hashFromLocal(patient),
+          expected: patient,
+          photoPath: remotePhotoPath,
         );
         debugPrint(
           '[PatientSync] marked local ${patient.localId} as synced -> serverId=$serverId',
@@ -357,7 +328,11 @@ class PatientSyncService {
 
       // 🔹 DELETE SYNC
       final allDeletedSynced = await _syncDeleted(token);
-      final allSynced = allPendingSynced && allDeletedSynced;
+      final allSynced =
+          allPendingSynced &&
+          allDeletedSynced &&
+          await _dao.getPendingCount() == 0 &&
+          await _dao.getDeletedCount() == 0;
 
       if (allSynced) {
         await _saveLastSyncMillis(DateTime.now().millisecondsSinceEpoch);
@@ -366,9 +341,11 @@ class PatientSyncService {
 
       await refreshSyncStatus();
       return allSynced;
-    } catch (e) {
-      syncStatus.value = syncStatus.value.copyWith(lastError: e.toString());
-      rethrow;
+    } catch (_) {
+      syncStatus.value = syncStatus.value.copyWith(
+        lastError: 'Unable to sync patient changes.',
+      );
+      return false;
     } finally {
       _syncing = false;
       syncStatus.value = syncStatus.value.copyWith(isSyncing: false);
@@ -396,41 +373,55 @@ class PatientSyncService {
 
     final serverHash = _hashFromServer(serverPayload);
     final baseHash = (patient.baseHash ?? '').trim();
+    final localHash = _hashFromLocal(patient);
 
-    if (baseHash.isNotEmpty && baseHash != serverHash) {
+    // This also recovers a request that committed before the connection dropped.
+    if (serverHash.isNotEmpty && serverHash == localHash) {
+      await _dao.markSynced(
+        localId: localId,
+        serverId: serverId,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+        baseHash: serverHash,
+        expected: patient,
+      );
+      return true;
+    }
+    if (baseHash.isEmpty || baseHash != serverHash) {
       await _dao.markConflict(
         localId: localId,
         serverPayload: serverPayload,
-        reason: 'Server record changed since your last sync',
+        reason: baseHash.isEmpty
+            ? 'No previous server version is available'
+            : 'Server record changed since your last sync',
       );
       return false;
     }
 
     try {
-      final res = await http.put(
-        Uri.parse('$baseUrl/api/patients/$serverId'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode({
-          'patientName': patient.name,
-          'gender': patient.gender,
-          'age': patient.age,
-          'dateOfBirth': patient.dateOfBirth,
-          'address': patient.address,
-          'description': patient.description,
-          'phoneNumber': patient.phoneNumber,
-          'clientTempId': patient.uuid,
-          'photoPath': patient.photoPath,
-          'caste': patient.caste,
-          'isPregnant': patient.isPregnant,
-          'monthsOfPregnancy': patient.monthsOfPregnancy,
-          'expectedDeliveryDate': patient.expectedDeliveryDate,
-          'declinedHealthInfo': patient.declinedHealthInfo,
-          'diseases': patient.diseases,
-        }),
-      );
+      final res = await http
+          .put(
+            Uri.parse('$baseUrl/api/patients/$serverId'),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'patientName': patient.name,
+              'gender': patient.gender,
+              'age': patient.age,
+              'dateOfBirth': patient.dateOfBirth,
+              'address': patient.address,
+              'description': patient.description,
+              'phoneNumber': patient.phoneNumber,
+              'clientTempId': patient.uuid,
+              'caste': serverPayload['caste'],
+              'isPregnant': serverPayload['isPregnant'],
+              'monthsOfPregnancy': serverPayload['monthsOfPregnancy'],
+              'expectedDeliveryDate': serverPayload['expectedDeliveryDate'],
+              'declinedHealthInfo': serverPayload['declinedHealthInfo'],
+            }),
+          )
+          .timeout(_requestTimeout);
 
       if (res.statusCode != 200) {
         await _dao.markRetryFailure(
@@ -445,6 +436,7 @@ class PatientSyncService {
         serverId: serverId,
         updatedAt: DateTime.now().millisecondsSinceEpoch,
         baseHash: _hashFromLocal(patient),
+        expected: patient,
       );
       return true;
     } catch (e) {
@@ -458,28 +450,54 @@ class PatientSyncService {
     required String token,
   }) async {
     final patient = await _dao.getByLocalId(localId);
-    if (patient == null || patient.serverId == null) {
+    if (patient == null ||
+        patient.serverId == null ||
+        patient.syncStatus != SyncStatusOffline.conflict) {
       throw Exception('Conflict item not found');
     }
 
-    final res = await http.put(
-      Uri.parse('$baseUrl/api/patients/${patient.serverId}'),
-      headers: {
-        'Authorization': 'Bearer $token',
-        'Content-Type': 'application/json',
-      },
-      body: jsonEncode({
-        'patientName': patient.name,
-        'gender': patient.gender,
-        'age': patient.age,
-        'dateOfBirth': patient.dateOfBirth,
-        'address': patient.address,
-        'description': patient.description,
-        'phoneNumber': patient.phoneNumber,
-        'clientTempId': patient.uuid,
-        'photoPath': patient.photoPath,
-      }),
-    );
+    final latest = (await _fetchServerPatientsIndex(
+      token,
+    )).byIdPayload[patient.serverId];
+    if (latest == null) throw StateError('Server record is unavailable');
+    final previous = jsonDecode(patient.conflictServerPayload ?? '{}');
+    if (previous is! Map<String, dynamic> ||
+        jsonEncode(previous) != jsonEncode(latest)) {
+      await _dao.markConflict(
+        localId: localId,
+        serverPayload: latest,
+        reason: 'Server record changed since this conflict was detected',
+      );
+      await refreshSyncStatus();
+      throw StateError(
+        'The server changed again. Review the new version first.',
+      );
+    }
+
+    final res = await http
+        .put(
+          Uri.parse('$baseUrl/api/patients/${patient.serverId}'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({
+            'patientName': patient.name,
+            'gender': patient.gender,
+            'age': patient.age,
+            'dateOfBirth': patient.dateOfBirth,
+            'address': patient.address,
+            'description': patient.description,
+            'phoneNumber': patient.phoneNumber,
+            'clientTempId': patient.uuid,
+            'caste': latest['caste'],
+            'isPregnant': latest['isPregnant'],
+            'monthsOfPregnancy': latest['monthsOfPregnancy'],
+            'expectedDeliveryDate': latest['expectedDeliveryDate'],
+            'declinedHealthInfo': latest['declinedHealthInfo'],
+          }),
+        )
+        .timeout(_requestTimeout);
 
     if (res.statusCode != 200) {
       await _dao.markRetryFailure(
@@ -494,6 +512,7 @@ class PatientSyncService {
       serverId: patient.serverId!,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
       baseHash: _hashFromLocal(patient),
+      expected: patient,
     );
     syncRevision.value = syncRevision.value + 1;
     await refreshSyncStatus();
@@ -501,7 +520,7 @@ class PatientSyncService {
 
   Future<void> resolveConflictKeepServer({required int localId}) async {
     final patient = await _dao.getByLocalId(localId);
-    if (patient == null) {
+    if (patient == null || patient.syncStatus != SyncStatusOffline.conflict) {
       throw Exception('Conflict item not found');
     }
 
@@ -543,120 +562,37 @@ class PatientSyncService {
     return int.tryParse('$idRaw');
   }
 
-  Future<int?> _findServerIdForLocalPatient(
-    String token,
-    dynamic patient,
-  ) async {
-    final index = await _fetchServerPatientsIndex(token);
-    final byUuid = index.byUuid[patient.uuid];
-    if (byUuid != null) return byUuid;
-
-    final byFingerprint =
-        index.byFingerprint[_fingerprintFromValues(
-          name: patient.name,
-          phoneNumber: patient.phoneNumber,
-          dateOfBirth: patient.dateOfBirth,
-          gender: patient.gender,
-          age: patient.age,
-        )];
-    return byFingerprint;
-  }
-
   Future<_ServerPatientIndex> _fetchServerPatientsIndex(String token) async {
-    final byUuid = <String, int>{};
-    final byFingerprint = <String, int>{};
-    final byPhone = <String, int>{};
-    final byPhoneDob = <String, int>{};
-    final byIdPayload = <int, Map<String, dynamic>>{};
-
-    try {
-      final res = await http.get(
-        Uri.parse('$baseUrl/api/patients'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
+    final res = await http
+        .get(
+          Uri.parse('$baseUrl/api/patients'),
+          headers: {'Authorization': 'Bearer $token'},
+        )
+        .timeout(_requestTimeout);
+    if (res.statusCode != 200) {
+      throw StateError(
+        'Cannot verify the server patient list (HTTP ${res.statusCode})',
       );
-
-      if (res.statusCode != 200) {
-        return _ServerPatientIndex(
-          byUuid: byUuid,
-          byFingerprint: byFingerprint,
-          byPhone: byPhone,
-          byPhoneDob: byPhoneDob,
-          byIdPayload: byIdPayload,
-        );
-      }
-
-      final decoded = jsonDecode(res.body);
-      if (decoded is! List) {
-        return _ServerPatientIndex(
-          byUuid: byUuid,
-          byFingerprint: byFingerprint,
-          byPhone: byPhone,
-          byPhoneDob: byPhoneDob,
-          byIdPayload: byIdPayload,
-        );
-      }
-
-      for (final row in decoded) {
-        if (row is! Map<String, dynamic>) continue;
-
-        final dynamic idRaw = row['id'];
-        final dynamic uuidRaw = row['uuid'] ?? row['clientTempId'];
-        if (idRaw == null) continue;
-
-        final parsedId = idRaw is int ? idRaw : int.tryParse('$idRaw');
-        if (parsedId == null) continue;
-        byIdPayload[parsedId] = row;
-
-        final parsedUuid = uuidRaw == null ? '' : '$uuidRaw'.trim();
-        if (parsedUuid.isNotEmpty) {
-          byUuid[parsedUuid] = parsedId;
-        }
-
-        final fingerprint = _fingerprintFromValues(
-          name: '${row['patientName'] ?? row['name'] ?? ''}',
-          phoneNumber: '${row['phoneNumber'] ?? ''}',
-          dateOfBirth: '${row['dateOfBirth'] ?? ''}',
-          gender: '${row['gender'] ?? ''}',
-          age: (row['age'] is int)
-              ? row['age'] as int
-              : int.tryParse('${row['age'] ?? ''}'),
-        );
-        if (fingerprint.isNotEmpty) {
-          byFingerprint[fingerprint] = parsedId;
-        }
-
-        final normalizedPhone = _normalizePhone('${row['phoneNumber'] ?? ''}');
-        if (normalizedPhone.isNotEmpty) {
-          byPhone[normalizedPhone] = parsedId;
-
-          final phoneDobKey = _phoneDobKey(
-            phoneNumber: normalizedPhone,
-            dateOfBirth: '${row['dateOfBirth'] ?? ''}',
-            alreadyNormalizedPhone: true,
-          );
-          if (phoneDobKey.isNotEmpty) {
-            byPhoneDob[phoneDobKey] = parsedId;
-          }
-        }
-      }
-    } catch (_) {
-      // Best effort reconciliation only.
     }
-
-    return _ServerPatientIndex(
-      byUuid: byUuid,
-      byFingerprint: byFingerprint,
-      byPhone: byPhone,
-      byPhoneDob: byPhoneDob,
-      byIdPayload: byIdPayload,
-    );
+    final decoded = jsonDecode(res.body);
+    if (decoded is! List) {
+      throw const FormatException('Invalid server patient list');
+    }
+    final byUuid = <String, int>{};
+    final byId = <int, Map<String, dynamic>>{};
+    for (final row in decoded) {
+      if (row is! Map<String, dynamic>) continue;
+      final id = _parseServerId(row['id']);
+      if (id == null) continue;
+      byId[id] = row;
+      final uuid = '${row['uuid'] ?? row['clientTempId'] ?? ''}'.trim();
+      if (uuid.isNotEmpty) byUuid[uuid] = id;
+    }
+    return _ServerPatientIndex(byUuid: byUuid, byIdPayload: byId);
   }
 
   String _hashFromLocal(PatientOfflineEntity patient) {
-    return _hashFromNormalized(
+    return patientSyncFingerprint(
       name: patient.name,
       gender: patient.gender,
       age: patient.age,
@@ -670,7 +606,7 @@ class PatientSyncService {
   String _hashFromServer(Map<String, dynamic> payload) {
     final normalized = _normalizedServerPayload(payload);
     if (normalized == null) return '';
-    return _hashFromNormalized(
+    return patientSyncFingerprint(
       name: normalized.name,
       gender: normalized.gender,
       age: normalized.age,
@@ -679,27 +615,6 @@ class PatientSyncService {
       phoneNumber: normalized.phoneNumber,
       description: normalized.description,
     );
-  }
-
-  String _hashFromNormalized({
-    required String name,
-    required String gender,
-    required int age,
-    required String dateOfBirth,
-    required String address,
-    required String phoneNumber,
-    required String description,
-  }) {
-    final normalized = [
-      name.trim().toLowerCase(),
-      gender.trim().toLowerCase(),
-      age.toString(),
-      _normalizeDob(dateOfBirth),
-      address.trim().toLowerCase(),
-      _normalizePhone(phoneNumber),
-      description.trim().toLowerCase(),
-    ].join('|');
-    return normalized;
   }
 
   _NormalizedServerPatient? _normalizedServerPayload(
@@ -728,56 +643,6 @@ class PatientSyncService {
     );
   }
 
-  String _fingerprintFromValues({
-    required String name,
-    required String phoneNumber,
-    required String dateOfBirth,
-    required String gender,
-    required int? age,
-  }) {
-    final normalizedName = name.trim().toLowerCase();
-    final normalizedPhone = _normalizePhone(phoneNumber);
-    final normalizedDob = _normalizeDob(dateOfBirth);
-    final normalizedGender = gender.trim().toLowerCase();
-    final agePart = age?.toString() ?? '';
-
-    if (normalizedName.isEmpty ||
-        normalizedPhone.isEmpty ||
-        normalizedDob.isEmpty ||
-        normalizedGender.isEmpty ||
-        agePart.isEmpty) {
-      return '';
-    }
-
-    return '$normalizedName|$normalizedPhone|$normalizedDob|$normalizedGender|$agePart';
-  }
-
-  String _normalizePhone(String value) {
-    return value.replaceAll(RegExp(r'\D'), '');
-  }
-
-  String _normalizeDob(String value) {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty) return '';
-    if (trimmed.length >= 10) {
-      return trimmed.substring(0, 10);
-    }
-    return trimmed;
-  }
-
-  String _phoneDobKey({
-    required String phoneNumber,
-    required String dateOfBirth,
-    bool alreadyNormalizedPhone = false,
-  }) {
-    final normalizedPhone = alreadyNormalizedPhone
-        ? phoneNumber
-        : _normalizePhone(phoneNumber);
-    final normalizedDob = _normalizeDob(dateOfBirth);
-    if (normalizedPhone.isEmpty || normalizedDob.isEmpty) return '';
-    return '$normalizedPhone|$normalizedDob';
-  }
-
   static Future<int?> getLastSyncMillis() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getInt(_lastSyncMillisKey);
@@ -801,10 +666,12 @@ class PatientSyncService {
       }
 
       try {
-        final res = await http.delete(
-          Uri.parse("$baseUrl/api/patients/${patient.serverId}"),
-          headers: {"Authorization": "Bearer $token"},
-        );
+        final res = await http
+            .delete(
+              Uri.parse("$baseUrl/api/patients/${patient.serverId}"),
+              headers: {"Authorization": "Bearer $token"},
+            )
+            .timeout(_requestTimeout);
 
         if (res.statusCode == 200 || res.statusCode == 204) {
           await _dao.hardDeleteByUuid(patient.uuid);
@@ -833,18 +700,9 @@ class PatientSyncService {
 }
 
 class _ServerPatientIndex {
-  const _ServerPatientIndex({
-    required this.byUuid,
-    required this.byFingerprint,
-    required this.byPhone,
-    required this.byPhoneDob,
-    required this.byIdPayload,
-  });
+  const _ServerPatientIndex({required this.byUuid, required this.byIdPayload});
 
   final Map<String, int> byUuid;
-  final Map<String, int> byFingerprint;
-  final Map<String, int> byPhone;
-  final Map<String, int> byPhoneDob;
   final Map<int, Map<String, dynamic>> byIdPayload;
 }
 

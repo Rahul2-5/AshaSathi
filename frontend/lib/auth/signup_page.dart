@@ -1,7 +1,7 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:frontend/widgets/centered_button_label.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:frontend/providers/login_provider.dart';
 import 'package:frontend/localization/app_localizations.dart';
 
@@ -24,6 +24,7 @@ class _SignUpViewState extends ConsumerState<SignUpView>
   static const Color _accentCyan = Color(0xFF2ED1B0);
 
   bool get _isDark => Theme.of(context).brightness == Brightness.dark;
+  Color get _actionInk => _isDark ? _accentCyan : const Color(0xFF00665F);
 
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   final TextEditingController _userNameController = TextEditingController();
@@ -160,8 +161,7 @@ class _SignUpViewState extends ConsumerState<SignUpView>
                           Text(
                             'Create Your',
                             textAlign: TextAlign.left,
-                            style: GoogleFonts.outfit(
-                              fontSize: 38,
+                            style: TextStyle(fontFamily: 'Outfit', fontSize: 38,
                               fontWeight: FontWeight.w800,
                               height: 1.1,
                               color: _isDark
@@ -172,8 +172,7 @@ class _SignUpViewState extends ConsumerState<SignUpView>
                           Text(
                             'Asha Account',
                             textAlign: TextAlign.left,
-                            style: GoogleFonts.outfit(
-                              fontSize: 38,
+                            style: TextStyle(fontFamily: 'Outfit', fontSize: 38,
                               fontWeight: FontWeight.w800,
                               height: 1.1,
                               color: _accentCyan,
@@ -270,6 +269,7 @@ class _SignUpViewState extends ConsumerState<SignUpView>
                           const SizedBox(height: 24),
                           // Divider
                           Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Expanded(
                                 child: Divider(
@@ -279,20 +279,23 @@ class _SignUpViewState extends ConsumerState<SignUpView>
                                   thickness: 1,
                                 ),
                               ),
-                              Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 12),
-                                child: Text(
-                                  l10n
-                                      .tr('auth.orSignupWith')
-                                      .toUpperCase(),
-                                  style: TextStyle(
-                                    color: _isDark
-                                        ? const Color(0xFF8F9CAA)
-                                        : const Color(0xFF6D7780),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 0.6,
+                              Flexible(
+                                flex: 8,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                  child: Text(
+                                    l10n.tr('auth.orSignupWith').toUpperCase(),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: _isDark
+                                          ? const Color(0xFF8F9CAA)
+                                          : const Color(0xFF6D7780),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.6,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -309,11 +312,14 @@ class _SignUpViewState extends ConsumerState<SignUpView>
                           const SizedBox(height: 16),
                           _buildGoogleButton(l10n),
                           const SizedBox(height: 36),
-                          Row(
-                             mainAxisAlignment: MainAxisAlignment.center,
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 4,
                             children: [
                               Text(
                                 l10n.tr('auth.alreadyHaveAccount'),
+                                textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: 15,
                                   color: _isDark
@@ -321,7 +327,6 @@ class _SignUpViewState extends ConsumerState<SignUpView>
                                       : const Color(0xFF5B6670),
                                 ),
                               ),
-                              const SizedBox(width: 4),
                               TextButton(
                                 onPressed: () => Navigator.pushReplacement(
                                   context,
@@ -330,15 +335,20 @@ class _SignUpViewState extends ConsumerState<SignUpView>
                                   ),
                                 ),
                                 style: TextButton.styleFrom(
-                                  foregroundColor: _accentCyan,
-                                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                                  foregroundColor: _actionInk,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
                                   minimumSize: const Size(48, 44),
-                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
                                 ),
                                 child: Text(
                                   'Sign In',
-                                  style: GoogleFonts.outfit(
-                                    color: _accentCyan,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontFamily: 'Outfit',
+                                    color: _actionInk,
                                     fontSize: 15,
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -363,50 +373,61 @@ class _SignUpViewState extends ConsumerState<SignUpView>
   Widget _topBar() {
     return Row(
       children: [
-        IconButton(
-          onPressed: () => Navigator.maybePop(context),
-          icon: Icon(
-            Icons.arrow_back_ios_new_rounded,
-            size: 18,
-            color: _isDark ? const Color(0xFFD3DDE8) : const Color(0xFF303741),
+        Expanded(
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: IconButton(
+              tooltip: context.l10n.tr('common.back'),
+              onPressed: () => Navigator.maybePop(context),
+              icon: Icon(
+                Icons.arrow_back_ios_new_rounded,
+                size: 18,
+                color: _isDark ? const Color(0xFFD3DDE8) : const Color(0xFF303741),
+              ),
+            ),
           ),
         ),
-        const Spacer(),
-        Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(4),
+        Expanded(
+          child: CenteredButtonLabel(
+            label: 'Asha',
+            leading: DecoratedBox(
               decoration: BoxDecoration(
-                color: _accentCyan.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(99),
+                color: _actionInk.withValues(alpha: .10),
+                shape: BoxShape.circle,
               ),
-              child: const Icon(Icons.bolt_rounded, size: 14, color: _accentCyan),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              'Asha',
-              style: GoogleFonts.outfit(
-                color: _accentCyan,
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(Icons.bolt_rounded, size: 14, color: _actionInk),
               ),
             ),
-          ],
+            style: TextStyle(
+              fontFamily: 'Outfit',
+              color: _actionInk,
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
         ),
-        const Spacer(),
-        TextButton(
-          onPressed: () {
-            Navigator.pushReplacement(
-              context,
-              MaterialPageRoute(builder: (_) => const LoginView()),
-            );
-          },
-          child: Text(
-            'Log In',
-            style: GoogleFonts.outfit(
-              color: _accentCyan,
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
+        Expanded(
+          child: Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton(
+              onPressed: () {
+                Navigator.pushReplacement(
+                  context,
+                  MaterialPageRoute(builder: (_) => const LoginView()),
+                );
+              },
+              style: TextButton.styleFrom(foregroundColor: _actionInk),
+              child: const Text(
+                'Log In',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontFamily: 'Outfit',
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ),
           ),
         ),
@@ -426,13 +447,15 @@ class _SignUpViewState extends ConsumerState<SignUpView>
           ),
         ),
         const SizedBox(width: 8),
-        Text(
-          'GET STARTED',
-          style: TextStyle(
-            color: _accentCyan,
-            fontSize: 10,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 1.2,
+        Flexible(
+          child: Text(
+            'GET STARTED',
+            style: TextStyle(
+              color: _accentCyan,
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.2,
+            ),
           ),
         ),
       ],
@@ -595,23 +618,21 @@ class _SignUpViewState extends ConsumerState<SignUpView>
                   height: 20,
                   child: CircularProgressIndicator(strokeWidth: 2.2),
                 )
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Image.asset('assets/images/google.png',
-                        width: 22, height: 22),
-                    const SizedBox(width: 10),
-                    Text(
-                      l10n.tr('auth.google'),
-                      style: TextStyle(
-                        color: _isDark
-                            ? const Color(0xFFE6EDF3)
-                            : const Color(0xFF1F252B),
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
+              : CenteredButtonLabel(
+                  label: l10n.tr('auth.google'),
+                  leading: Image.asset(
+                    'assets/images/google.png',
+                    width: 22,
+                    height: 22,
+                  ),
+                  spacing: 10,
+                  style: TextStyle(
+                    color: _isDark
+                        ? const Color(0xFFE6EDF3)
+                        : const Color(0xFF1F252B),
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
         ),
       ),

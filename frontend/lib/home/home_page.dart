@@ -1,17 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:frontend/utils/patient_photo.dart';
+import 'package:frontend/widgets/patient_avatar.dart';
 import 'package:frontend/widgets/tappable.dart';
 import 'package:frontend/localization/app_localizations.dart';
 import 'package:frontend/widgets/common/common_widgets.dart';
 import 'package:frontend/constants/app_colors.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:shimmer/shimmer.dart';
 
 import '../app/app_settings_controller.dart';
@@ -25,8 +23,8 @@ import '../providers/login_provider.dart';
 import '../providers/patient_provider.dart';
 import '../providers/task_provider.dart';
 import '../providers/family_provider.dart';
-import '../task/add_task_page.dart';
-import 'widgets/task_card.dart';
+import 'widgets/dashboard_sync_card.dart';
+import 'widgets/task_workspace.dart';
 import '../patient/patient_detail_page.dart';
 import '../patient/patient_model.dart';
 import '../patient/patients_list_page.dart';
@@ -43,7 +41,6 @@ class _HomePageState extends ConsumerState<HomePage> {
   late final TaskSyncService _taskSyncService;
   late final ConnectivityService _connectivityService;
   late final StreamSubscription _connectivitySub;
-  Timer? _syncDebounceTimer;
   bool _isOnline = false;
   String _welcomeName = 'Asha Worker';
 
@@ -58,25 +55,21 @@ class _HomePageState extends ConsumerState<HomePage> {
     _patientSyncService.refreshSyncStatus();
     _loadWelcomeName();
 
-    // Auto-sync when network comes back (setup listener only)
+    // The authenticated sync controller owns retry; Home only observes connectivity.
     _connectivitySub = Connectivity().onConnectivityChanged.listen((_) {
-      _syncDebounceTimer?.cancel();
-      _syncDebounceTimer = Timer(const Duration(milliseconds: 500), () async {
-        await _refreshConnectivityStatus();
-        if (!mounted) return;
-        await ref.read(dashboardBootstrapProvider.notifier).syncAllIfPossible();
-      });
+      unawaited(_refreshConnectivityStatus());
     });
 
     // Load data with valid token after frame build
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       ref.read(dashboardBootstrapProvider.notifier).bootstrapDashboard();
     });
   }
 
   Future<void> _refreshConnectivityStatus() async {
     final online = await _connectivityService.isOnline();
-    if (!mounted) return;
+    if (!mounted || online == _isOnline) return;
     setState(() => _isOnline = online);
   }
 
@@ -113,7 +106,6 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   void dispose() {
-    _syncDebounceTimer?.cancel();
     _connectivitySub.cancel();
     super.dispose();
   }
@@ -195,7 +187,7 @@ class _HomePageState extends ConsumerState<HomePage> {
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(
                   16,
-                  MediaQuery.of(context).padding.top + 12,
+                  MediaQuery.paddingOf(context).top + 12,
                   16,
                   0,
                 ),
@@ -208,14 +200,12 @@ class _HomePageState extends ConsumerState<HomePage> {
                     _syncStatusCard(),
                     _medicalVisionCard(isDark),
                     const SizedBox(height: 28),
-                    _tasksHeader(),
-                    const SizedBox(height: 12),
                   ]),
                 ),
               ),
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                sliver: _taskSliverList(),
+              const SliverPadding(
+                padding: EdgeInsets.symmetric(horizontal: 16),
+                sliver: TaskWorkspaceSliver(),
               ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 24, 16, 14),
@@ -228,8 +218,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                           l10n.tr('home.recentPatients'),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.outfit(
-                            fontSize: 22,
+                          style: TextStyle(fontFamily: 'Outfit', fontSize: 22,
                             fontWeight: FontWeight.w800,
                             color: titleColor,
                           ),
@@ -259,7 +248,12 @@ class _HomePageState extends ConsumerState<HomePage> {
                 ),
               ),
               SliverToBoxAdapter(
-                child: SizedBox(height: 252, child: _recentPatientsList()),
+                child: SizedBox(
+                  // The card includes up to seven lines plus the avatar and
+                  // action. Leave room for larger accessibility text.
+                  height: 160 + MediaQuery.textScalerOf(context).scale(126),
+                  child: _recentPatientsList(),
+                ),
               ),
               SliverToBoxAdapter(
                 child: Padding(
@@ -286,59 +280,26 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Widget _welcomeHeader() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        RichText(
-          text: TextSpan(
-            children: [
-              TextSpan(
-                // Reuse the translated greeting; it was authored with a line
-                // break for a stacked layout, but this header is inline.
-                text: '${context.l10n.tr('home.welcome').replaceAll('\n', '').trim()} ',
-                style: GoogleFonts.outfit(
-                  fontSize: 32,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textPrimary(context),
-                  height: 1.15,
-                ),
-              ),
-              TextSpan(
-                text: _welcomeName,
-                style: GoogleFonts.outfit(
-                  fontSize: 32,
-                  fontWeight: FontWeight.w900,
-                  color: AppColors.brand(context),
-                  height: 1.15,
-                ),
-              ),
-            ],
+    final welcome = context.l10n.tr('home.welcome').trim();
+    return Text.rich(
+      TextSpan(
+        text: '$welcome ',
+        children: [
+          TextSpan(
+            text: _welcomeName,
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              color: Theme.of(context).colorScheme.primary,
+            ),
           ),
-        ),
-        const SizedBox(height: 5),
-        Row(
-          children: [
-            Icon(
-              Icons.monitor_heart_outlined,
-              size: 16,
-              color: isDark ? const Color(0xFFAFC4D2) : const Color(0xFF3A5060),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              'Your daily health overview',
-              style: TextStyle(
-                color: isDark
-                    ? const Color(0xFFAFC4D2)
-                    : const Color(0xFF3A5060),
-                fontSize: 15,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-      ],
+        ],
+      ),
+      style: TextStyle(
+        fontSize: 29,
+        fontWeight: FontWeight.w700,
+        color: AppColors.textPrimary(context),
+        height: 1.2,
+      ),
     );
   }
 
@@ -409,7 +370,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                 children: [
                   Expanded(
                     child: _overviewMetric(
-                      label: l10n.tr('home.recentPatients'),
+                      label: l10n.tr('patients.title'),
                       value: patientCount.toString(),
                       icon: Icons.people_alt_outlined,
                     ),
@@ -425,7 +386,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: _overviewMetric(
-                      label: 'Families',
+                      label: l10n.tr('home.families'),
                       value: familyCount.toString(),
                       icon: Icons.groups_2_outlined,
                     ),
@@ -488,31 +449,17 @@ class _HomePageState extends ConsumerState<HomePage> {
               child: Icon(icon, size: 16, color: AppColors.brand(context)),
             ),
             const SizedBox(height: 12),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 300),
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation,
-                child: SlideTransition(
-                  position: Tween<Offset>(
-                    begin: const Offset(0, 0.3),
-                    end: Offset.zero,
-                  ).animate(
-                    CurvedAnimation(
-                      parent: animation,
-                      curve: Curves.easeOutCubic,
-                    ),
-                  ),
-                  child: child,
-                ),
-              ),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
               child: Text(
                 value,
-                key: ValueKey(value),
-                style: GoogleFonts.outfit(
+                maxLines: 1,
+                style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.w800,
                   color: AppColors.textPrimary(context),
-                  fontFeatures: [const FontFeature.tabularFigures()],
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ),
@@ -560,7 +507,7 @@ class _HomePageState extends ConsumerState<HomePage> {
           ),
           const SizedBox(width: 6),
           Text(
-            _isOnline ? 'Online' : 'Offline',
+            context.l10n.tr(_isOnline ? 'home.online' : 'home.offline'),
             style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w700,
@@ -572,464 +519,60 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
-  Widget _tasksHeader() {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Expanded(
-          child: Text(
-            context.l10n.tr('home.dailyTasks'),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: GoogleFonts.outfit(
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              color: AppColors.textPrimary(context),
-            ),
-          ),
-        ),
-        const SizedBox(width: 12),
-        InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: () async {
-            final result = await Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const AddTaskPage()),
-            );
-
-            if (!mounted) return;
-
-            if (result == true) {
-              final token = await ref
-                  .read(loginProvider.notifier)
-                  .getValidToken();
-              if (token != null && mounted) {
-                ref.read(taskListProvider.notifier).loadTasks(token);
-              }
-            }
-          },
-          child: Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              gradient: const LinearGradient(
-                colors: [AppColors.teal, AppColors.accentCyan],
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: AppColors.teal.withValues(alpha: 0.35),
-                  blurRadius: 10,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: const Icon(Icons.add_rounded, size: 22, color: Colors.white),
-          ),
-        ),
-      ],
+  Widget _syncStatusCard() {
+    return ValueListenableBuilder<PatientSyncStatusSnapshot>(
+      valueListenable: PatientSyncService.syncStatus,
+      builder: (context, snapshot, _) => DashboardSyncCard(
+        snapshot: snapshot,
+        online: _isOnline,
+        onRetry: () =>
+            ref.read(dashboardBootstrapProvider.notifier).syncAllIfPossible(),
+        onReview: _openSyncConflicts,
+        onReset: _confirmSyncReset,
+      ),
     );
   }
 
-  Widget _syncStatusCard() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+  Future<void> _openSyncConflicts() async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(builder: (_) => const PatientSyncConflictsPage()),
+    );
+    if (!mounted) return;
+    await _patientSyncService.refreshSyncStatus();
+    final token = await ref.read(loginProvider.notifier).getValidToken();
+    if (!mounted || token == null) return;
+    await ref.read(patientListProvider.notifier).loadPatients(token);
+  }
 
-    return ValueListenableBuilder<PatientSyncStatusSnapshot>(
-      valueListenable: PatientSyncService.syncStatus,
-      builder: (context, snapshot, _) {
-        final queueCount = snapshot.totalQueueCount;
-        final hasConflicts = snapshot.conflictCount > 0;
-        final hasRetryableItems =
-            queueCount > 0 || snapshot.retryQueueCount > 0;
-        final isSynced =
-            queueCount == 0 &&
-            snapshot.retryQueueCount == 0 &&
-            snapshot.conflictCount == 0 &&
-            !snapshot.isSyncing;
-
-        return GlassContainer(
-          width: double.infinity,
-          padding: const EdgeInsets.all(16),
-          borderRadius: BorderRadius.circular(16),
-          blur: 18,
-          gradient: LinearGradient(
-            colors: isDark
-                ? [
-                    Colors.white.withValues(alpha: 0.06),
-                    Colors.white.withValues(alpha: 0.03),
-                  ]
-                : [
-                    Colors.white.withValues(alpha: 0.55),
-                    Colors.white.withValues(alpha: 0.35),
-                  ],
+  Future<void> _confirmSyncReset() async {
+    final didConfirm = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Clear all sync data?'),
+        content: const Text(
+          'This will delete all offline queue items, conflicts, and sync history. This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(dialogContext.l10n.tr('common.cancel')),
           ),
-          border: Border.all(
-            color: isSynced
-                ? const Color(0xFF14B8A6).withValues(alpha: 0.3)
-                : hasConflicts
-                ? const Color(0xFFE67E22).withValues(alpha: 0.3)
-                : (isDark
-                      ? Colors.white.withValues(alpha: 0.1)
-                      : Colors.white.withValues(alpha: 0.5)),
-            width: 1.5,
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: TextButton.styleFrom(foregroundColor: AppColors.danger),
+            child: Text(dialogContext.l10n.tr('common.clear')),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Header row with title and status indicator
-              Row(
-                children: [
-                  if (snapshot.isSyncing)
-                    const _SpinningSyncIcon(color: Color(0xFF0EA5E9), size: 20)
-                  else
-                    Icon(
-                      isSynced ? Icons.check_circle : Icons.sync_alt,
-                      color: isSynced
-                          ? const Color(0xFF14B8A6)
-                          : hasConflicts
-                          ? const Color(0xFFE67E22)
-                          : AppColors.textSecondary(context),
-                      size: 20,
-                    ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          snapshot.isSyncing
-                              ? 'Syncing in progress...'
-                              : isSynced
-                              ? 'All synced!'
-                              : hasConflicts
-                              ? 'Conflicts detected'
-                              : 'Ready to sync',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 15,
-                            letterSpacing: -0.3,
-                            color: AppColors.textPrimary(context),
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          snapshot.isSyncing
-                              ? 'Uploading changes...'
-                              : isSynced
-                              ? 'No pending changes'
-                              : '$queueCount pending • ${snapshot.retryQueueCount} failed',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                            color: AppColors.textSecondary(context),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (hasRetryableItems || hasConflicts)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: hasConflicts
-                            ? const Color(0xFFE67E22).withValues(alpha: 0.15)
-                            : const Color(0xFFEAB308).withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            hasConflicts
-                                ? Icons.warning_amber_rounded
-                                : Icons.bolt_rounded,
-                            size: 12,
-                            color: hasConflicts
-                                ? const Color(0xFFE67E22)
-                                : const Color(0xFFEAB308),
-                          ),
-                          const SizedBox(width: 3),
-                          Text(
-                            hasConflicts ? 'Needs action' : 'Retry needed',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: hasConflicts
-                                  ? const Color(0xFFE67E22)
-                                  : const Color(0xFFEAB308),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-
-              // Status legend if not synced
-              if (!isSynced) ...[
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _statBadge(
-                        icon: Icons.hourglass_empty_rounded,
-                        label: 'Pending',
-                        value: queueCount,
-                        color: const Color(0xFF0EA5E9),
-                        isDark: isDark,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _statBadge(
-                        icon: Icons.error_outline_rounded,
-                        label: 'Failed',
-                        value: snapshot.retryQueueCount,
-                        color: const Color(0xFFEF4444),
-                        isDark: isDark,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _statBadge(
-                        icon: Icons.merge_type_rounded,
-                        label: 'Conflicts',
-                        value: snapshot.conflictCount,
-                        color: const Color(0xFFE67E22),
-                        isDark: isDark,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-
-              // Error message if present
-              if ((snapshot.lastError ?? '').trim().isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xFF3E1F1F)
-                        : const Color(0xFFFEE2E2),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: const Color(0xFFDC2626).withValues(alpha: 0.3),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.error_outline,
-                        color: Color(0xFFDC2626),
-                        size: 16,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          snapshot.lastError!,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: Color(0xFFDC2626),
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-
-              // Action buttons
-              if (hasRetryableItems || hasConflicts) ...[
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    if (hasRetryableItems)
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                            backgroundColor: const Color(0xFF0EA5E9),
-                            foregroundColor: Colors.white,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
-                          onPressed: snapshot.isSyncing
-                              ? null
-                              : () async {
-                                  final token = await ref
-                                      .read(loginProvider.notifier)
-                                      .getValidToken();
-                                  if (token == null) return;
-                                  await _patientSyncService.refreshSyncStatus();
-                                  final synced = await _patientSyncService.sync(
-                                    token,
-                                  );
-                                  if (!mounted) return;
-                                  if (synced) {
-                                    ref
-                                        .read(patientListProvider.notifier)
-                                        .loadPatients(token);
-                                  }
-                                },
-                          icon: snapshot.isSyncing
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    valueColor: AlwaysStoppedAnimation<Color>(
-                                      Colors.white,
-                                    ),
-                                  ),
-                                )
-                              : const Icon(Icons.refresh, size: 16),
-                          label: Text(
-                            snapshot.isSyncing ? 'Syncing...' : 'Retry Now',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                      ),
-                    if (hasRetryableItems && hasConflicts)
-                      const SizedBox(width: 8),
-                    if (hasConflicts)
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                            backgroundColor: const Color(0xFFE67E22),
-                            foregroundColor: Colors.white,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
-                          onPressed: () async {
-                            // ignore: use_build_context_synchronously
-                            await Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    const PatientSyncConflictsPage(),
-                              ),
-                            );
-                            if (!mounted) return;
-                            final token = await ref
-                                .read(loginProvider.notifier)
-                                .getValidToken();
-                            if (token != null) {
-                              ref
-                                  .read(patientListProvider.notifier)
-                                  .loadPatients(token);
-                            }
-                            await _patientSyncService.refreshSyncStatus();
-                          },
-                          icon: const Icon(Icons.merge_type, size: 16),
-                          label: const Text(
-                            'Resolve',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                      ),
-                    const SizedBox(width: 8),
-                    PopupMenuButton<String>(
-                      icon: Icon(
-                        Icons.more_vert,
-                        color: AppColors.textSecondary(context),
-                      ),
-                      itemBuilder: (BuildContext context) => [
-                        PopupMenuItem<String>(
-                          value: 'reset',
-                          child: const Row(
-                            children: [
-                              Icon(Icons.delete_sweep, size: 18),
-                              SizedBox(width: 8),
-                              Text('Clear all data'),
-                            ],
-                          ),
-                        ),
-                      ],
-                      onSelected: (value) async {
-                        if (value == 'reset') {
-                          final didConfirm = await showDialog<bool>(
-                            context: context,
-                            builder: (dialogContext) => AlertDialog(
-                              backgroundColor: AppColors.surface(context),
-                              title: Text(
-                                'Clear all sync data?',
-                                style: TextStyle(
-                                  color: AppColors.textPrimary(context),
-                                ),
-                              ),
-                              content: Text(
-                                'This will delete all offline queue items, conflicts, and sync history. This action cannot be undone.',
-                                style: TextStyle(
-                                  color: AppColors.textSecondary(context),
-                                ),
-                              ),
-                              actions: [
-                                TextButton(
-                                  onPressed: () =>
-                                      Navigator.pop(dialogContext, false),
-                                  child: const Text('Cancel'),
-                                ),
-                                TextButton(
-                                  onPressed: () =>
-                                      Navigator.pop(dialogContext, true),
-                                  style: TextButton.styleFrom(
-                                    foregroundColor: Colors.red,
-                                  ),
-                                  child: const Text('Clear'),
-                                ),
-                              ],
-                            ),
-                          );
-
-                          if (didConfirm == true) {
-                            if (!mounted) return;
-                            await _patientSyncService.resetAllData();
-                            await _taskSyncService.resetAllData();
-                            await _patientSyncService.refreshSyncStatus();
-                            if (!mounted) return;
-                            // ignore: use_build_context_synchronously
-                            ScaffoldMessenger.of(
-                              // ignore: use_build_context_synchronously
-                              context,
-                            ).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'Sync data cleared successfully.',
-                                ),
-                                behavior: SnackBarBehavior.floating,
-                                duration: Duration(seconds: 2),
-                              ),
-                            );
-                          }
-                        }
-                      },
-                    ),
-                  ],
-                ),
-              ],
-            ],
-          ),
-        );
-      },
+        ],
+      ),
+    );
+    if (!mounted || didConfirm != true) return;
+    await _patientSyncService.resetAllData();
+    await _taskSyncService.resetAllData();
+    await _patientSyncService.refreshSyncStatus();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Sync data cleared successfully.')),
     );
   }
 
@@ -1102,8 +645,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                       children: [
                         Text(
                           'AI Medical Vision',
-                          style: GoogleFonts.outfit(
-                            fontSize: 16,
+                          style: TextStyle(fontFamily: 'Outfit', fontSize: 16,
                             fontWeight: FontWeight.w800,
                             color: AppColors.textPrimary(context),
                           ),
@@ -1122,8 +664,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                           ),
                           child: Text(
                             'NEW',
-                            style: GoogleFonts.outfit(
-                              fontSize: 9,
+                            style: TextStyle(fontFamily: 'Outfit', fontSize: 9,
                               fontWeight: FontWeight.w900,
                               color: isDark
                                   ? const Color(0xFF38BDF8)
@@ -1191,114 +732,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     ),
   ),
 ),
-    );
-  }
-
-  Widget _statBadge({
-    required IconData icon,
-    required String label,
-    required int value,
-    required Color color,
-    required bool isDark,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: isDark ? 0.15 : 0.08),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.25)),
-      ),
-      child: Column(
-        children: [
-          Icon(icon, color: color, size: 18),
-          const SizedBox(height: 4),
-          Text(
-            value.toString(),
-            style: TextStyle(
-              fontWeight: FontWeight.w700,
-              fontSize: 16,
-              color: color,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-              color: AppColors.textSecondary(context),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _taskSliverList() {
-    return Consumer(
-      builder: (context, ref, child) {
-        final state = ref.watch(taskListProvider);
-        if (state.loading && state.tasks.isEmpty) {
-          return _buildTaskSkeletonSliver();
-        }
-
-        if (state.tasks.isEmpty) {
-          return SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 28),
-              child: Column(
-                children: [
-                  Container(
-                    width: 64,
-                    height: 64,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: AppColors.teal.withValues(alpha: 0.10),
-                    ),
-                    child: Icon(
-                      Icons.assignment_outlined,
-                      size: 28,
-                      color: AppColors.brand(context),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    context.l10n.tr('home.noTasksToday'),
-                    style: TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 15,
-                      color: AppColors.textPrimary(context),
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Tap + above to add your first task',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppColors.textSecondary(context),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-
-        final reduceMotion = MediaQuery.of(context).disableAnimations;
-        return SliverList(
-          delegate: SliverChildBuilderDelegate(
-            (context, index) => _StaggeredItem(
-              index: index,
-              disabled: reduceMotion,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: TaskCard(task: state.tasks[index]),
-              ),
-            ),
-            childCount: state.tasks.length,
-          ),
-        );
-      },
     );
   }
 
@@ -1374,50 +807,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
-  SliverToBoxAdapter _buildTaskSkeletonSliver() {
-    final baseColor = AppColors.shimmerBase(context);
-    final highlightColor = AppColors.shimmerHighlight(context);
-
-    return SliverToBoxAdapter(
-      child: Shimmer.fromColors(
-        baseColor: baseColor,
-        highlightColor: highlightColor,
-        period: const Duration(milliseconds: 1100),
-        child: Column(
-          children: List.generate(3, (index) {
-            return Container(
-              margin: const EdgeInsets.only(bottom: 12),
-              padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
-              decoration: BoxDecoration(
-                color: AppColors.surface(context),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppColors.border(context)),
-              ),
-              child: Row(
-                children: [
-                  _skeletonBox(48, 48, baseColor, circular: true),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _skeletonBox(140, 14, baseColor),
-                        const SizedBox(height: 10),
-                        _skeletonBox(220, 12, baseColor),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  _skeletonBox(40, 20, baseColor),
-                ],
-              ),
-            );
-          }),
-        ),
-      ),
-    );
-  }
-
   Widget _buildRecentPatientsSkeleton() {
     final baseColor = AppColors.shimmerBase(context);
     final highlightColor = AppColors.shimmerHighlight(context);
@@ -1476,8 +865,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Widget _patientCard(Patient patient) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final imageProvider = _resolvePatientImage(patient.photoPath);
+    final conditions = patient.activeDiseaseLabels;
     final cardRadius = BorderRadius.circular(18);
 
     return RepaintBoundary(
@@ -1506,26 +894,14 @@ class _HomePageState extends ConsumerState<HomePage> {
               }
             },
             child: GlassContainer(
-              width: 150,
+              width: 80 + MediaQuery.textScalerOf(context).scale(90),
               padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
               borderRadius: cardRadius,
               blur: 12,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  CircleAvatar(
-                    radius: 28,
-                    backgroundColor: AppColors.teal.withValues(
-                      alpha: isDark ? 0.15 : 0.12,
-                    ),
-                    backgroundImage: imageProvider,
-                    child: imageProvider == null
-                        ? Icon(
-                            Icons.person_rounded,
-                            color: AppColors.brand(context),
-                          )
-                        : null,
-                  ),
+                  PatientAvatar(patient: patient, diameter: 56),
                   const SizedBox(height: 10),
                   Text(
                     patient.name,
@@ -1566,14 +942,14 @@ class _HomePageState extends ConsumerState<HomePage> {
                     ),
                   ),
                   if (patient.isPregnant ||
-                      patient.activeDiseaseLabels.isNotEmpty) ...[
+                      conditions.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Text(
                       [
                         if (patient.isPregnant)
                           'Pregnant${patient.monthsOfPregnancy != null ? ' (${patient.monthsOfPregnancy} mo)' : ''}',
-                        if (patient.activeDiseaseLabels.isNotEmpty)
-                          patient.activeDiseaseLabels.take(2).join(', '),
+                        if (conditions.isNotEmpty)
+                          conditions.take(2).join(', '),
                       ].join('  •  '),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
@@ -1602,22 +978,26 @@ class _HomePageState extends ConsumerState<HomePage> {
                   const Spacer(),
                   Container(
                     width: double.infinity,
-                    height: 32,
+                    height: 16 + MediaQuery.textScalerOf(context).scale(20),
                     decoration: BoxDecoration(
                       gradient: const LinearGradient(
-                        colors: [AppColors.teal, AppColors.accentCyan],
+                        colors: [Color(0xFF08756E), Color(0xFF07675E)],
                       ),
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Text(
-                          context.l10n.tr('common.view'),
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 13,
+                        Flexible(
+                          child: Text(
+                            context.l10n.tr('common.view'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 4),
@@ -1637,42 +1017,6 @@ class _HomePageState extends ConsumerState<HomePage> {
       ),
     );
   }
-
-  ImageProvider? _resolvePatientImage(String? photo) {
-    if (photo == null || photo.isEmpty) return null;
-
-    final cached = _imageProviderCache[photo];
-    if (cached != null) return cached;
-
-    final normalizedPhoto = photo.replaceAll('\\', '/');
-    final isWindowsAbsolutePath = RegExp(r'^[A-Za-z]:[/\\]').hasMatch(photo);
-
-    if ((photo.startsWith('/') && !normalizedPhoto.contains('uploads/')) ||
-        isWindowsAbsolutePath) {
-      // Local device path. existsSync() is synchronous disk I/O, so it must
-      // never run during build — resolve it once off-frame and cache below.
-      final pending = _pendingLocalChecks;
-      if (!pending.contains(photo)) {
-        pending.add(photo);
-        scheduleMicrotask(() async {
-          final exists = await File(photo).exists();
-          if (!mounted) return;
-          setState(() {
-            _imageProviderCache[photo] = exists ? FileImage(File(photo)) : null;
-          });
-        });
-      }
-      return null;
-    }
-
-    // Server/network path: disk-cached and decoded at avatar size.
-    final provider = resolvePatientPhoto(photo, decodeWidth: 168);
-    _imageProviderCache[photo] = provider;
-    return provider;
-  }
-
-  final Map<String, ImageProvider?> _imageProviderCache = {};
-  final Set<String> _pendingLocalChecks = {};
 
   String _localizedGender(String value) {
     final normalized = value.trim().toLowerCase();
@@ -1701,8 +1045,7 @@ class _HomePageState extends ConsumerState<HomePage> {
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
             child: Text(
               l10n.tr('home.settings'),
-              style: GoogleFonts.outfit(
-                fontSize: 20,
+              style: TextStyle(fontFamily: 'Outfit', fontSize: 20,
                 fontWeight: FontWeight.w700,
                 color: AppColors.textPrimary(context),
               ),
@@ -1818,8 +1161,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                                   ).createShader(bounds),
                                   child: Text(
                                     l10n.tr('common.selectLanguage'),
-                                    style: GoogleFonts.outfit(
-                                      fontSize: 26,
+                                    style: TextStyle(fontFamily: 'Outfit', fontSize: 26,
                                       fontWeight: FontWeight.w800,
                                       color: Colors.white,
                                     ),
@@ -2011,15 +1353,16 @@ class _HomePageState extends ConsumerState<HomePage> {
                           ),
                           const SizedBox(height: 14),
                           // Action buttons
-                          Row(
-                            children: [
-                              Expanded(
-                                child: SizedBox(
-                                  height: 52,
+                          IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(
                                   child: OutlinedButton(
                                     onPressed: () =>
                                         Navigator.pop(modalContext, false),
                                     style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size.fromHeight(52),
                                       foregroundColor: isDarkSheet
                                           ? const Color(0xFFB0C0CC)
                                           : const Color(0xFF3A5060),
@@ -2035,24 +1378,28 @@ class _HomePageState extends ConsumerState<HomePage> {
                                         borderRadius: BorderRadius.circular(16),
                                       ),
                                       textStyle: const TextStyle(
+                                        fontFamily: 'Outfit',
                                         fontSize: 15,
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
-                                    child: Text(l10n.tr('common.cancel')),
+                                    child: Text(
+                                      l10n.tr('common.cancel'),
+                                      textAlign: TextAlign.center,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: GlassButton(
-                                  label: l10n.tr('common.confirmSelection'),
-                                  height: 52,
-                                  onPressed: () =>
-                                      Navigator.pop(modalContext, true),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: GlassButton(
+                                    label: l10n.tr('common.confirmSelection'),
+                                    height: 52,
+                                    onPressed: () =>
+                                        Navigator.pop(modalContext, true),
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ],
                       ),
@@ -2071,102 +1418,5 @@ class _HomePageState extends ConsumerState<HomePage> {
       final locale = Locale(selectedCode);
       await ref.read(appLocaleProvider.notifier).setLocale(locale);
     }
-  }
-}
-
-/// A sync icon that actually rotates while a sync is in progress.
-/// (Replaces a fake `AlwaysStoppedAnimation(DateTime.now()…)` that never spun.)
-class _SpinningSyncIcon extends StatefulWidget {
-  const _SpinningSyncIcon({
-    this.color = const Color(0xFF0EA5E9),
-    this.size = 20,
-  });
-
-  final Color color;
-  final double size;
-
-  @override
-  State<_SpinningSyncIcon> createState() => _SpinningSyncIconState();
-}
-
-class _SpinningSyncIconState extends State<_SpinningSyncIcon>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1100),
-  )..repeat();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return RotationTransition(
-      turns: _controller,
-      child: Icon(Icons.sync, color: widget.color, size: widget.size),
-    );
-  }
-}
-
-/// Fades + slides each list item in with a per-index stagger delay.
-class _StaggeredItem extends StatefulWidget {
-  const _StaggeredItem({
-    required this.index,
-    required this.child,
-    this.disabled = false,
-  });
-
-  final int index;
-  final Widget child;
-  final bool disabled;
-
-  @override
-  State<_StaggeredItem> createState() => _StaggeredItemState();
-}
-
-class _StaggeredItemState extends State<_StaggeredItem>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-  late final Animation<double> _fade;
-  late final Animation<Offset> _slide;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 320),
-    );
-    _fade = CurvedAnimation(parent: _ctrl, curve: Curves.easeOut);
-    _slide = Tween<Offset>(
-      begin: const Offset(0, 0.12),
-      end: Offset.zero,
-    ).animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic));
-
-    if (widget.disabled) {
-      _ctrl.value = 1.0;
-    } else {
-      final delay = Duration(milliseconds: 40 * widget.index.clamp(0, 8));
-      Future.delayed(delay, () {
-        if (mounted) _ctrl.forward();
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return FadeTransition(
-      opacity: _fade,
-      child: SlideTransition(position: _slide, child: widget.child),
-    );
   }
 }

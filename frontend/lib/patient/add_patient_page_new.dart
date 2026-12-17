@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:frontend/widgets/centered_button_label.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:frontend/localization/app_localizations.dart';
 import 'package:frontend/patient/add_patient_models.dart';
@@ -196,60 +197,68 @@ class AddPatientPageNew extends ConsumerWidget {
                 ),
               ),
             ),
-          Row(
-            children: [
-              // Back button (visible after step 1)
-              if (state.step > 1)
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: () {
-                      ref.read(addPatientFormProvider.notifier).previousStep();
-                    },
-                    icon: const Icon(Icons.arrow_back, size: 20),
-                    label: Text(
-                      context.l10n.tr('common.back'),
-                      style: const TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.3,
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Back button (visible after step 1)
+                if (state.step > 1)
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () {
+                        ref
+                            .read(addPatientFormProvider.notifier)
+                            .previousStep();
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: isDark
+                            ? Colors.white.withValues(alpha: 0.1)
+                            : Colors.black.withValues(alpha: 0.05),
+                        foregroundColor: theme.colorScheme.onSurface,
+                        elevation: 0,
+                        shadowColor: Colors.transparent,
+                        minimumSize: const Size(double.infinity, 56),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                        ),
                       ),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: isDark
-                          ? Colors.white.withValues(alpha: 0.1)
-                          : Colors.black.withValues(alpha: 0.05),
-                      foregroundColor: theme.colorScheme.onSurface,
-                      elevation: 0,
-                      shadowColor: Colors.transparent,
-                      minimumSize: const Size(double.infinity, 56),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(18),
+                      child: CenteredButtonLabel(
+                        leading: const Icon(Icons.arrow_back, size: 20),
+                        label: context.l10n.tr('common.back'),
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.3,
+                        ),
                       ),
                     ),
                   ),
-                ),
-              if (state.step > 1) const SizedBox(width: 12),
+                if (state.step > 1) const SizedBox(width: 12),
 
-              // Next/Save button
-              Expanded(
-                child: GlassButton(
-                  onPressed: canProceed
-                      ? state.step == 3
-                          ? () => _handleSubmit(context, ref, state)
-                          : () {
-                              ref.read(addPatientFormProvider.notifier).nextStep();
-                            }
-                      : () {},
-                  label: state.step == 3
-                      ? context.l10n.tr('patient.saveData')
-                      : context.l10n.tr('common.next'),
-                  icon: state.step == 3 ? Icons.check : Icons.arrow_forward,
-                  gradientColors: canProceed
-                      ? [const Color(0xFF14A7A0), const Color(0xFF108C86)]
-                      : [const Color(0xFF14A7A0).withValues(alpha: 0.3), const Color(0xFF108C86).withValues(alpha: 0.3)],
+                // Next/Save button
+                Expanded(
+                  child: GlassButton(
+                    onPressed: canProceed
+                        ? state.step == 3
+                              ? () => _handleSubmit(context, ref, state)
+                              : () {
+                                  ref
+                                      .read(addPatientFormProvider.notifier)
+                                      .nextStep();
+                                }
+                        : null,
+                    label: state.step == 3
+                        ? context.l10n.tr('patient.saveData')
+                        : context.l10n.tr('common.next'),
+                    icon: state.step == 3 ? Icons.check : Icons.arrow_forward,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),

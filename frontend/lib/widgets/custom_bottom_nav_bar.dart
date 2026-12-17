@@ -1,113 +1,139 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:frontend/localization/app_localizations.dart';
-import 'package:frontend/widgets/common/common_widgets.dart';
 import 'package:frontend/constants/app_colors.dart';
+import 'package:frontend/localization/app_localizations.dart';
 
-class CustomBottomNavBar extends ConsumerWidget {
-  final int currentIndex;
-  final ValueChanged<int>? onDestinationSelected;
-
+class CustomBottomNavBar extends StatelessWidget {
   const CustomBottomNavBar({
     super.key,
     required this.currentIndex,
     this.onDestinationSelected,
   });
 
+  final int currentIndex;
+  final ValueChanged<int>? onDestinationSelected;
+
+  static const options = <(String, IconData, IconData)>[
+    ('nav.dashboard', Icons.home_outlined, Icons.home_rounded),
+    ('nav.addPatient', Icons.person_add_alt_1_outlined, Icons.person_add_alt_1),
+    ('nav.family', Icons.groups_outlined, Icons.groups_rounded),
+    (
+      'nav.phcPortal',
+      Icons.insert_chart_outlined_rounded,
+      Icons.insert_chart_rounded,
+    ),
+  ];
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     final l10n = context.l10n;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(22),
+      side: BorderSide(color: AppColors.border(context)),
+    );
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+      child: Material(
+        color: AppColors.surface(context),
+        shape: shape,
+        clipBehavior: Clip.antiAlias,
+        child: Row(
+          children: [
+            for (var index = 0; index < options.length; index++)
+              Expanded(
+                child: Builder(
+                  builder: (context) {
+                    final (key, idleIcon, activeIcon) = options[index];
+                    final selected = index == currentIndex;
+                    final label = l10n.tr(key);
+                    void activate() {
+                      if (currentIndex == index) return;
+                      if (onDestinationSelected case final select?) {
+                        select(index);
+                      } else {
+                        Navigator.of(
+                          context,
+                          rootNavigator: true,
+                        ).pushNamedAndRemoveUntil(
+                          '/main',
+                          (_) => false,
+                          arguments: index,
+                        );
+                      }
+                    }
 
-    // Keep the floating pill clear of the system gesture bar on
-    // gesture-navigation devices; 6px alone sits inside the gesture area.
-    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-
-    return Container(
-      margin: EdgeInsets.only(
-        left: 16,
-        right: 16,
-        bottom: 6 + bottomInset,
-        top: 4,
-      ),
-      child: GlassContainer(
-        borderRadius: BorderRadius.circular(30),
-        blur: 24,
-        child: NavigationBarTheme(
-          data: NavigationBarThemeData(
-            backgroundColor: Colors.transparent,
-            indicatorColor: isDark
-                ? AppColors.teal.withValues(alpha: 0.25)
-                : AppColors.teal.withValues(alpha: 0.15),
-            labelTextStyle: WidgetStateProperty.resolveWith((states) {
-              if (states.contains(WidgetState.selected)) {
-                return TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: isDark ? AppColors.accentCyan : AppColors.teal,
-                );
-              }
-              return TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: AppColors.textSecondary(context),
-              );
-            }),
-            iconTheme: WidgetStateProperty.resolveWith((states) {
-              if (states.contains(WidgetState.selected)) {
-                return IconThemeData(
-                  color: isDark ? AppColors.accentCyan : AppColors.teal,
-                  size: 26,
-                );
-              }
-              return IconThemeData(
-                color: AppColors.textSecondary(context),
-                size: 24,
-              );
-            }),
-          ),
-          child: NavigationBar(
-            selectedIndex: currentIndex,
-            elevation: 0,
-            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-            onDestinationSelected: (index) async {
-              if (currentIndex == index) return;
-              
-              if (onDestinationSelected != null) {
-                onDestinationSelected!(index);
-              } else {
-                // Default behavior when used outside MainNavigation
-                // Push and remove until /main with initialIndex
-                Navigator.of(context, rootNavigator: true).pushNamedAndRemoveUntil(
-                  '/main',
-                  (route) => false,
-                  arguments: index,
-                );
-              }
-            },
-            destinations: [
-              NavigationDestination(
-                icon: const Icon(Icons.home_outlined),
-                selectedIcon: const Icon(Icons.home),
-                label: l10n.tr('nav.dashboard'),
+                    return Tooltip(
+                      message: label,
+                      excludeFromSemantics: true,
+                      child: Semantics(
+                        button: true,
+                        selected: selected,
+                        label: label,
+                        onTap: activate,
+                        excludeSemantics: true,
+                        child: InkWell(
+                          key: ValueKey('nav-$index'),
+                          onTap: activate,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 62),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 6,
+                                horizontal: 3,
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  DecoratedBox(
+                                    decoration: ShapeDecoration(
+                                      color: selected
+                                          ? colors.primaryContainer
+                                          : Colors.transparent,
+                                      shape: const StadiumBorder(),
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 3,
+                                        horizontal: 10,
+                                      ),
+                                      child: Icon(
+                                        selected ? activeIcon : idleIcon,
+                                        size: 22,
+                                        color: selected
+                                            ? colors.onPrimaryContainer
+                                            : colors.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    label,
+                                    textAlign: TextAlign.center,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      height: 1.15,
+                                      fontWeight: selected
+                                          ? FontWeight.w800
+                                          : FontWeight.w600,
+                                      color: selected
+                                          ? colors.primary
+                                          : colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
               ),
-              NavigationDestination(
-                icon: const Icon(Icons.person_add_alt_1_outlined),
-                selectedIcon: const Icon(Icons.person_add_alt_1),
-                label: l10n.tr('nav.addPatient'),
-              ),
-              NavigationDestination(
-                icon: const Icon(Icons.groups_outlined),
-                selectedIcon: const Icon(Icons.groups_rounded),
-                label: l10n.tr('nav.family'),
-              ),
-              NavigationDestination(
-                icon: const Icon(Icons.insert_chart_outlined_rounded),
-                selectedIcon: const Icon(Icons.insert_chart_rounded),
-                label: l10n.tr('nav.phcPortal'),
-              ),
-            ],
-          ),
+          ],
         ),
       ),
     );

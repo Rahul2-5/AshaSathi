@@ -3,146 +3,284 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../constants/app_colors.dart';
+import '../localization/app_localizations.dart';
 import '../providers/login_provider.dart';
 import '../providers/patient_provider.dart';
-import '../localization/app_localizations.dart';
+import '../widgets/centered_button_label.dart';
 import 'patient_offline_dao.dart';
 import 'patient_offline_entity.dart';
 import 'patient_sync_service.dart';
+
+enum PatientConflictVersion { device, server }
+
+abstract interface class PatientConflictRepository {
+  Future<List<PatientOfflineEntity>> load();
+  Future<void> resolve(int localId, PatientConflictVersion version);
+}
+
+final patientConflictRepositoryProvider = Provider<PatientConflictRepository>(
+  _StoredPatientConflicts.new,
+);
+
+class _StoredPatientConflicts implements PatientConflictRepository {
+  _StoredPatientConflicts(this._ref);
+
+  final Ref _ref;
+  final _dao = PatientOfflineDao();
+  final _sync = PatientSyncService();
+
+  @override
+  Future<List<PatientOfflineEntity>> load() => _dao.getConflicts();
+
+  @override
+  Future<void> resolve(int localId, PatientConflictVersion version) async {
+    final login = _ref.read(loginProvider.notifier);
+    final patients = _ref.read(patientListProvider.notifier);
+    if (version == PatientConflictVersion.device) {
+      final token = await login.getValidToken();
+      if (token == null || token.isEmpty) throw StateError('Session required');
+      await _sync.resolveConflictKeepLocal(localId: localId, token: token);
+      await patients.loadPatients(token);
+    } else {
+      await _sync.resolveConflictKeepServer(localId: localId);
+      final token = await login.getValidToken();
+      if (token != null && token.isNotEmpty) {
+        await patients.loadPatients(token);
+      }
+    }
+  }
+}
 
 class PatientSyncConflictsPage extends ConsumerStatefulWidget {
   const PatientSyncConflictsPage({super.key});
 
   @override
-  ConsumerState<PatientSyncConflictsPage> createState() => _PatientSyncConflictsPageState();
+  ConsumerState<PatientSyncConflictsPage> createState() =>
+      _PatientSyncConflictsPageState();
 }
 
-class _PatientSyncConflictsPageState extends ConsumerState<PatientSyncConflictsPage> {
-  final PatientOfflineDao _dao = PatientOfflineDao();
-  final PatientSyncService _syncService = PatientSyncService();
-
+class _PatientSyncConflictsPageState
+    extends ConsumerState<PatientSyncConflictsPage> {
   bool _loading = true;
+  bool _loadFailed = false;
+  int? _activeConflict;
+  bool _resolving = false;
   List<PatientOfflineEntity> _conflicts = const [];
 
   @override
   void initState() {
     super.initState();
-    _loadConflicts();
+    _load();
   }
 
-  Future<void> _loadConflicts() async {
+  Future<void> _load() async {
     setState(() => _loading = true);
-    final conflicts = await _dao.getConflicts();
-    if (!mounted) return;
-    setState(() {
-      _conflicts = conflicts;
-      _loading = false;
-    });
-  }
-
-  Future<void> _keepLocal(PatientOfflineEntity entity) async {
-    final patientNotifier = ref.read(patientListProvider.notifier);
-    final successMessage = context.l10n.tr('sync.conflictResolvedLocal');
-    final token = await ref.read(loginProvider.notifier).getValidToken();
-    final localId = entity.localId;
-    if (token == null || localId == null) return;
-
     try {
-      await _syncService.resolveConflictKeepLocal(localId: localId, token: token);
+      final items = await ref.read(patientConflictRepositoryProvider).load();
       if (!mounted) return;
-      await patientNotifier.loadPatients(token);
-      await _loadConflicts();
-      _showSnackBar(successMessage);
-    } catch (e) {
+      setState(() {
+        _conflicts = items;
+        _loadFailed = false;
+      });
+    } catch (_) {
       if (!mounted) return;
-      _showSnackBar('$e', isError: true);
+      setState(() => _loadFailed = true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
-  Future<void> _keepServer(PatientOfflineEntity entity) async {
-    final patientNotifier = ref.read(patientListProvider.notifier);
-    final successMessage = context.l10n.tr('sync.conflictResolvedServer');
-    final token = await ref.read(loginProvider.notifier).getValidToken();
-    final localId = entity.localId;
-    if (localId == null) return;
-
+  Future<void> _resolve(
+    PatientOfflineEntity item,
+    PatientConflictVersion version,
+  ) async {
+    final id = item.localId;
+    if (_activeConflict != null || id == null || _serverPayload(item) == null) {
+      return;
+    }
+    final useDevice = version == PatientConflictVersion.device;
+    setState(() => _activeConflict = id);
     try {
-      await _syncService.resolveConflictKeepServer(localId: localId);
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) {
+          final l10n = context.l10n;
+          return AlertDialog(
+            scrollable: true,
+            title: Text(
+              l10n.tr(useDevice ? 'sync.keepLocal' : 'sync.keepServer'),
+            ),
+            content: Text(
+              l10n.tr(useDevice ? 'sync.confirmDevice' : 'sync.confirmServer'),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(
+                  l10n.tr('common.cancel'),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+              FilledButton(
+                key: const Key('confirm-patient-conflict'),
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(
+                  l10n.tr('common.confirm'),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
+          );
+        },
+      );
+      if (accepted != true || !mounted) return;
+      setState(() => _resolving = true);
+      final repo = ref.read(patientConflictRepositoryProvider);
+      await repo.resolve(id, version);
       if (!mounted) return;
-      if (token != null) {
-        await patientNotifier.loadPatients(token);
+      await _load();
+      if (!mounted) return;
+      final l10n = context.l10n;
+      _showMessage(
+        l10n.tr(
+          useDevice
+              ? 'sync.conflictResolvedLocal'
+              : 'sync.conflictResolvedServer',
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      // A changed server snapshot may have been preserved by the sync service.
+      // Load that comparison before allowing another explicit choice.
+      await _load();
+      if (mounted) _showMessage(context.l10n.tr('sync.reviewFailed'));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _activeConflict = null;
+          _resolving = false;
+        });
       }
-      await _loadConflicts();
-      _showSnackBar(successMessage);
-    } catch (e) {
-      if (!mounted) return;
-      _showSnackBar('$e', isError: true);
     }
   }
 
-  void _showSnackBar(String message, {bool isError = false}) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: isError ? Colors.red : const Color(0xFF16A34A),
-      ),
-    );
+  void _showMessage(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
+    final l10n = context.l10n;
     return Scaffold(
-      appBar: AppBar(
-        title: Text(context.l10n.tr('sync.conflictsTitle')),
-      ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _conflicts.isEmpty
-              ? Center(
-                  child: Text(
-                    context.l10n.tr('sync.noConflicts'),
-                    style: TextStyle(
-                      color: isDark
-                          ? const Color(0xFF9EABB7)
-                          : const Color(0xFF6C7580),
-                    ),
+      appBar: AppBar(title: Text(l10n.tr('sync.conflictsTitle'))),
+      body: SafeArea(
+        top: false,
+        child: RefreshIndicator.adaptive(
+          onRefresh: _load,
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.all(16),
+            children: [
+              if (_loading)
+                const LinearProgressIndicator()
+              else if (_loadFailed)
+                _ReviewNotice(
+                  icon: Icons.cloud_off_outlined,
+                  title: l10n.tr('sync.reviewLoadFailed'),
+                  action: TextButton(
+                    onPressed: _load,
+                    child: Text(l10n.tr('common.retry')),
                   ),
                 )
-              : RefreshIndicator(
-                  onRefresh: _loadConflicts,
-                  child: ListView.separated(
-                    padding: const EdgeInsets.all(16),
-                    itemCount: _conflicts.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 12),
-                    itemBuilder: (_, index) {
-                      final conflict = _conflicts[index];
-                      final server = _serverPayload(conflict);
-                      return _ConflictCard(
-                        conflict: conflict,
-                        server: server,
-                        onKeepLocal: () => _keepLocal(conflict),
-                        onKeepServer: () => _keepServer(conflict),
-                      );
-                    },
-                  ),
+              else if (_conflicts.isEmpty)
+                _ReviewNotice(
+                  icon: Icons.cloud_done_outlined,
+                  title: l10n.tr('sync.noConflicts'),
+                  message: l10n.tr('sync.noConflictsHelp'),
+                )
+              else ...[
+                _ReviewNotice(
+                  icon: Icons.rule_rounded,
+                  title: l10n.tr('sync.compareTitle'),
+                  message: l10n.tr('sync.reviewIntro'),
                 ),
+                const SizedBox(height: 16),
+                for (final conflict in _conflicts)
+                  Padding(
+                    key: ValueKey(conflict.uuid),
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: _ConflictCard(
+                      conflict: conflict,
+                      server: _serverPayload(conflict),
+                      busy: _activeConflict != null,
+                      active: _resolving && _activeConflict == conflict.localId,
+                      onChoose: (version) => _resolve(conflict, version),
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
+}
 
-  Map<String, dynamic> _serverPayload(PatientOfflineEntity entity) {
-    final raw = (entity.conflictServerPayload ?? '').trim();
-    if (raw.isEmpty) return const {};
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) {
-        return decoded;
-      }
-    } catch (_) {
-      return const {};
-    }
-    return const {};
+Map<String, dynamic>? _serverPayload(PatientOfflineEntity item) {
+  final raw = item.conflictServerPayload;
+  if (raw == null || raw.trim().isEmpty) return null;
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map<String, dynamic>) return null;
+    final id = int.tryParse('${decoded['id'] ?? ''}');
+    final age = int.tryParse('${decoded['age'] ?? ''}');
+    if (id == null || id != item.serverId || age == null) return null;
+    return decoded;
+  } on FormatException {
+    return null;
+  }
+}
+
+class _ReviewNotice extends StatelessWidget {
+  const _ReviewNotice({
+    required this.icon,
+    required this.title,
+    this.message,
+    this.action,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? message;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        color: theme.colorScheme.secondaryContainer,
+      ),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: theme.colorScheme.onSecondaryContainer),
+          const SizedBox(height: 8),
+          Semantics(
+            header: true,
+            child: Text(title, style: theme.textTheme.titleMedium),
+          ),
+          if (message != null) ...[
+            const SizedBox(height: 4),
+            Text(message!, style: theme.textTheme.bodyMedium),
+          ],
+          ?action,
+        ],
+      ),
+    );
   }
 }
 
@@ -150,97 +288,182 @@ class _ConflictCard extends StatelessWidget {
   const _ConflictCard({
     required this.conflict,
     required this.server,
-    required this.onKeepLocal,
-    required this.onKeepServer,
+    required this.busy,
+    required this.active,
+    required this.onChoose,
   });
 
   final PatientOfflineEntity conflict;
-  final Map<String, dynamic> server;
-  final VoidCallback onKeepLocal;
-  final VoidCallback onKeepServer;
+  final Map<String, dynamic>? server;
+  final bool busy;
+  final bool active;
+  final ValueChanged<PatientConflictVersion> onChoose;
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final remote = server;
+    final fields = remote == null
+        ? <(String, String, String)>[]
+        : [
+            (
+              'patient.patientName',
+              conflict.name,
+              '${remote['patientName'] ?? remote['name'] ?? ''}',
+            ),
+            ('patient.gender', conflict.gender, '${remote['gender'] ?? ''}'),
+            ('patient.age', '${conflict.age}', '${remote['age'] ?? ''}'),
+            (
+              'patient.dateOfBirth',
+              conflict.dateOfBirth,
+              '${remote['dateOfBirth'] ?? ''}',
+            ),
+            ('patient.address', conflict.address, '${remote['address'] ?? ''}'),
+            (
+              'auth.phoneNumber',
+              conflict.phoneNumber,
+              '${remote['phoneNumber'] ?? ''}',
+            ),
+            (
+              'patient.additionalNotes',
+              conflict.description,
+              '${remote['description'] ?? ''}',
+            ),
+          ].where((row) => row.$2.trim() != row.$3.trim()).toList();
+    final hasPhotoChange =
+        (conflict.photoPath ?? '').trim() !=
+        (remote?['photoPath']?.toString() ?? '').trim();
+    final canChoose = !busy && conflict.localId != null && remote != null;
     return Container(
-      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1A232C) : Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE67E22).withValues(alpha: 0.6)),
+        color: AppColors.surface(context),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border(context)),
       ),
+      padding: const EdgeInsets.all(14),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              const Icon(Icons.warning_amber_rounded, color: Color(0xFFE67E22)),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  conflict.name,
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? const Color(0xFFE6EDF3) : const Color(0xFF1F252B),
-                  ),
-                ),
+          Semantics(
+            header: true,
+            child: Text(
+              conflict.name,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
               ),
-            ],
+            ),
           ),
           const SizedBox(height: 8),
-          _fieldRow(
-            context.l10n.tr('sync.localValue'),
-            '${conflict.phoneNumber} | ${conflict.address}',
-          ),
-          _fieldRow(
-            context.l10n.tr('sync.serverValue'),
-            '${server['phoneNumber'] ?? '-'} | ${server['address'] ?? '-'}',
-          ),
-          _fieldRow(
-            context.l10n.tr('sync.localNotes'),
-            conflict.description.trim().isEmpty ? '-' : conflict.description,
-          ),
-          _fieldRow(
-            context.l10n.tr('sync.serverNotes'),
-            '${server['description'] ?? '-'}',
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: onKeepServer,
-                  child: Text(context.l10n.tr('sync.keepServer')),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF14A7A0),
-                    foregroundColor: Colors.white,
+          if (remote == null)
+            Text(l10n.tr('sync.snapshotUnavailable'))
+          else ...[
+            if (fields.isEmpty)
+              Text(l10n.tr('sync.noTextDifferences'))
+            else
+              for (final (label, device, server) in fields) ...[
+                const SizedBox(height: 8),
+                Text(
+                  l10n.tr(label),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
                   ),
-                  onPressed: onKeepLocal,
-                  child: Text(context.l10n.tr('sync.keepLocal')),
                 ),
+                const SizedBox(height: 4),
+                _VersionLine(
+                  icon: Icons.phone_android_rounded,
+                  label: l10n.tr('sync.deviceCopy'),
+                  value: device,
+                ),
+                _VersionLine(
+                  icon: Icons.cloud_outlined,
+                  label: l10n.tr('sync.serverCopy'),
+                  value: server,
+                ),
+              ],
+            if (hasPhotoChange)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(l10n.tr('sync.photoDifference')),
               ),
-            ],
-          ),
+            const SizedBox(height: 14),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                OutlinedButton(
+                  key: const Key('choose-server-version'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: theme.colorScheme.primary,
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                  onPressed: canChoose
+                      ? () => onChoose(PatientConflictVersion.server)
+                      : null,
+                  child: CenteredButtonLabel(label: l10n.tr('sync.keepServer')),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  key: const Key('choose-device-version'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: theme.colorScheme.primary,
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                  onPressed: canChoose
+                      ? () => onChoose(PatientConflictVersion.device)
+                      : null,
+                  child: CenteredButtonLabel(label: l10n.tr('sync.keepLocal')),
+                ),
+              ],
+            ),
+          ],
+          if (active)
+            const Padding(
+              padding: EdgeInsets.only(top: 10),
+              child: LinearProgressIndicator(minHeight: 2),
+            ),
         ],
       ),
     );
   }
+}
 
-  Widget _fieldRow(String label, String value) {
+class _VersionLine extends StatelessWidget {
+  const _VersionLine({
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = AppColors.textSecondary(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Text(
-        '$label: $value',
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 12),
+      padding: const EdgeInsets.only(bottom: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsetsDirectional.only(top: 2, end: 8),
+            child: Icon(icon, color: color, size: 16),
+          ),
+          Expanded(
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: '$label: ',
+                    style: TextStyle(fontWeight: FontWeight.w700, color: color),
+                  ),
+                  TextSpan(text: value.trim().isEmpty ? '—' : value),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

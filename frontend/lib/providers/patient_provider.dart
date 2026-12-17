@@ -135,29 +135,33 @@ class PatientFilter {
   final String sortBy;
 
   PatientFilter({this.gender, this.ageRange, this.sortBy = 'newest'});
-
-  PatientFilter copyWith({String? gender, String? ageRange, String? sortBy}) {
-    return PatientFilter(
-      gender: gender ?? this.gender,
-      ageRange: ageRange ?? this.ageRange,
-      sortBy: sortBy ?? this.sortBy,
-    );
-  }
 }
 
 class FilterNotifier extends StateNotifier<PatientFilter> {
   FilterNotifier() : super(PatientFilter());
 
   void updateGender(String? gender) {
-    state = state.copyWith(gender: gender);
+    state = PatientFilter(
+      gender: gender,
+      ageRange: state.ageRange,
+      sortBy: state.sortBy,
+    );
   }
 
   void updateAgeRange(String? ageRange) {
-    state = state.copyWith(ageRange: ageRange);
+    state = PatientFilter(
+      gender: state.gender,
+      ageRange: ageRange,
+      sortBy: state.sortBy,
+    );
   }
 
   void updateSort(String sortBy) {
-    state = state.copyWith(sortBy: sortBy);
+    state = PatientFilter(
+      gender: state.gender,
+      ageRange: state.ageRange,
+      sortBy: sortBy,
+    );
   }
 
   void resetFilter() {
@@ -173,72 +177,79 @@ String normalizeGender(String raw) {
   return 'others';
 }
 
-// ==================== FILTERED & SEARCHED PATIENTS PROVIDER ====================
-final searchedAndFilteredPatientsProvider = Provider<List<Patient>>((ref) {
-  final patients = ref.watch(patientListProvider).patients;
-  final searchQuery = ref.watch(patientSearchProvider).trim().toLowerCase();
-  final filter = ref.watch(patientFilterProvider);
-
-  final filtered = patients.where((p) {
-    // Search by name, id/uuid, or phone number.
-    if (searchQuery.isNotEmpty) {
-      final name = p.name.toLowerCase();
-      final idText = (p.id ?? p.uuid).toString().toLowerCase();
-      final phone = p.phoneNumber.toLowerCase();
-      if (!name.contains(searchQuery) &&
-          !idText.contains(searchQuery) &&
-          !phone.contains(searchQuery)) {
-        return false;
-      }
-    }
-
-    // Gender filter (normalized on both sides).
-    if (filter.gender != null && normalizeGender(p.gender) != filter.gender) {
-      return false;
-    }
-
-    // Age-range filter, encoded as "min-max" (e.g. "18-35").
-    if (filter.ageRange != null) {
-      final parts = filter.ageRange!.split('-');
-      final minAge = int.tryParse(parts[0]) ?? 0;
-      final maxAge = int.tryParse(parts.length > 1 ? parts[1] : '') ?? 1 << 30;
-      if (p.age < minAge || p.age > maxAge) return false;
-    }
-
-    return true;
-  }).toList();
-
-  // Sort by record recency (id) or name.
-  switch (filter.sortBy) {
-    case 'nameAZ':
-      filtered.sort(
-        (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
-      );
-      break;
-    case 'oldest':
-      filtered.sort((a, b) => (a.id ?? -1).compareTo(b.id ?? -1));
-      break;
-    case 'newest':
-    default:
-      filtered.sort((a, b) => (b.id ?? -1).compareTo(a.id ?? -1));
-      break;
-  }
-
-  return filtered;
+// Normalize and order once per dataset/sort, not once per keystroke.
+// The index lives only while the directory is being observed.
+typedef _DirectoryEntry = ({
+  Patient patient,
+  String name,
+  String id,
+  String uuid,
+  String gender,
 });
 
-// ==================== RECENT PATIENTS PROVIDER (Optimized) ====================
+final _directoryProvider = Provider.autoDispose<List<_DirectoryEntry>>((ref) {
+  final patients = ref.watch(patientListProvider.select((s) => s.patients));
+  final sort = ref.watch(patientFilterProvider.select((f) => f.sortBy));
+  final entries = [
+    for (final patient in patients)
+      (
+        patient: patient,
+        name: patient.name.toLowerCase(),
+        id: patient.id?.toString() ?? '',
+        uuid: patient.uuid.toLowerCase(),
+        gender: normalizeGender(patient.gender),
+      ),
+  ];
+  entries.sort((a, b) {
+    final order = switch (sort) {
+      'nameAZ' => a.name.compareTo(b.name),
+      'oldest' => (a.patient.id ?? -1).compareTo(b.patient.id ?? -1),
+      _ => (b.patient.id ?? -1).compareTo(a.patient.id ?? -1),
+    };
+    return order != 0 ? order : a.uuid.compareTo(b.uuid);
+  });
+  return entries;
+});
+
+final searchedAndFilteredPatientsProvider = Provider.autoDispose<List<Patient>>(
+  (ref) {
+    final entries = ref.watch(_directoryProvider);
+    final query = ref.watch(
+      patientSearchProvider.select((q) => q.trim().toLowerCase()),
+    );
+    final filter = ref.watch(patientFilterProvider);
+    final parts = filter.ageRange?.split('-');
+    final min = parts == null ? null : int.tryParse(parts.first);
+    final max = parts == null || parts.length < 2
+        ? null
+        : int.tryParse(parts[1]);
+    return [
+      for (final entry in entries)
+        if ((filter.gender == null || entry.gender == filter.gender) &&
+            (min == null || entry.patient.age >= min) &&
+            (max == null || entry.patient.age <= max) &&
+            (query.isEmpty ||
+                entry.name.contains(query) ||
+                entry.id.contains(query) ||
+                entry.uuid.contains(query) ||
+                entry.patient.phoneNumber.contains(query)))
+          entry.patient,
+    ];
+  },
+);
+
+// The dashboard needs only the five newest records. Keep a bounded, stable
+// top five rather than allocating and sorting a second full patient list.
 final recentPatientsProvider = Provider<List<Patient>>((ref) {
-  final allPatients = ref.watch(patientListProvider).patients;
-
-  // Sort by recency (most recently updated/created first)
-  final sorted = [...allPatients]
-    ..sort((a, b) {
-      final aTime = a.updatedAt ?? (a.id ?? -1);
-      final bTime = b.updatedAt ?? (b.id ?? -1);
-      return bTime.compareTo(aTime); // Descending: newest first
-    });
-
-  // Return only top 5
-  return sorted.take(5).toList();
+  final patients = ref.watch(patientListProvider.select((s) => s.patients));
+  int timestamp(Patient p) => p.updatedAt ?? p.id ?? -1;
+  final recent = <Patient>[];
+  for (final patient in patients) {
+    final time = timestamp(patient);
+    if (recent.length == 5 && time <= timestamp(recent.last)) continue;
+    final index = recent.indexWhere((p) => time > timestamp(p));
+    recent.insert(index < 0 ? recent.length : index, patient);
+    if (recent.length > 5) recent.removeLast();
+  }
+  return recent;
 });

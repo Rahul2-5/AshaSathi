@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:frontend/widgets/centered_button_label.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:frontend/config/app_config.dart';
 import 'package:frontend/localization/app_localizations.dart';
@@ -15,6 +15,7 @@ import 'package:http_parser/http_parser.dart' show MediaType;
 import 'package:frontend/providers/login_provider.dart';
 import 'package:frontend/screens/medical_vision/patient_assign_sheet.dart';
 
+import 'lab_result_status.dart';
 // ─── Models ──────────────────────────────────────────────────────────────────
 
 class MedicalMedicine {
@@ -57,11 +58,11 @@ class MedicalLabResult {
   });
 
   factory MedicalLabResult.fromJson(Map<String, dynamic> j) => MedicalLabResult(
-        testName: j['testName'] ?? '',
-        value: j['value'] ?? '',
-        unit: j['unit'] ?? '',
-        severity: j['severity'] ?? 'NORMAL',
-        referenceRange: j['referenceRange'] ?? '',
+        testName: j['testName']?.toString() ?? '',
+        value: j['value']?.toString() ?? '',
+        unit: j['unit']?.toString() ?? '',
+        severity: labStatusFromWire(j['severity']),
+        referenceRange: j['referenceRange']?.toString() ?? '',
       );
 }
 
@@ -106,8 +107,8 @@ class MedicalDocumentResult {
         medicines: (j['medicines'] as List? ?? [])
             .map((m) => MedicalMedicine.fromJson(m))
             .toList(),
-        labResults: (j['labResults'] as List? ?? [])
-            .map((l) => MedicalLabResult.fromJson(l))
+        labResults: wireLabRows(j['labResults'])
+            .map(MedicalLabResult.fromJson)
             .toList(),
       );
 }
@@ -123,35 +124,21 @@ class MedicalDocumentScreen extends ConsumerStatefulWidget {
       _MedicalDocumentScreenState();
 }
 
-class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
-    with SingleTickerProviderStateMixin {
+class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen> {
   File? _selectedImage;
   bool _isUploading = false;
   bool _isPolling = false;
   String _statusMessage = '';
+  String? _scanErrorKey;
   MedicalDocumentResult? _result;
   Timer? _pollTimer;
-  late final AnimationController _pulseController;
-  late final Animation<double> _pulseAnimation;
-
   // Editable fields
   final TextEditingController _diagnosisCtrl = TextEditingController();
   final TextEditingController _followUpCtrl = TextEditingController();
 
   @override
-  void initState() {
-    super.initState();
-    _pulseController = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 1200))
-      ..repeat(reverse: true);
-    _pulseAnimation =
-        Tween<double>(begin: 0.6, end: 1.0).animate(_pulseController);
-  }
-
-  @override
   void dispose() {
     _pollTimer?.cancel();
-    _pulseController.dispose();
     _diagnosisCtrl.dispose();
     _followUpCtrl.dispose();
     super.dispose();
@@ -167,11 +154,12 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
       maxWidth: 1600,
       maxHeight: 1600,
     );
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
     setState(() {
       _selectedImage = File(picked.path);
       _result = null;
       _statusMessage = '';
+      _scanErrorKey = null;
     });
   }
 
@@ -193,6 +181,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
   Future<void> _uploadAndProcess() async {
     if (_selectedImage == null) return;
     final token = await ref.read(loginProvider.notifier).getValidToken();
+    if (!mounted) return;
     if (token == null || token.isEmpty) {
       _showSnack('Session expired. Please login again.');
       return;
@@ -201,6 +190,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
     setState(() {
       _isUploading = true;
       _statusMessage = 'Uploading image...';
+      _scanErrorKey = null;
     });
 
     try {
@@ -229,6 +219,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
       final uploadBody = jsonDecode(await uploadResp.stream.bytesToString());
       final docId = uploadBody['id'] as int;
 
+      if (!mounted) return;
       setState(() => _statusMessage = 'Processing with AI...');
 
       // 2. Trigger processing
@@ -238,16 +229,19 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
           .timeout(const Duration(seconds: 10));
 
       // 3. Start polling
+      if (!mounted) return;
       setState(() {
         _isUploading = false;
         _isPolling = true;
-        _statusMessage = 'Extracting medical data (this may take ~15 seconds)...';
+        _statusMessage =
+            'Extracting medical data (this may take ~15 seconds)...';
       });
       _startPolling(docId, token, baseUrl);
-    } catch (e) {
+    } catch (_) {
+      if (!mounted) return;
       setState(() {
         _isUploading = false;
-        _statusMessage = 'Error: $e';
+        _scanErrorKey = 'vision.scanRetryHelp';
       });
     }
   }
@@ -263,28 +257,32 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
         if (!mounted) return;
         setState(() {
           _isPolling = false;
-          _statusMessage = 'Processing timed out. Please try again.';
+          _scanErrorKey = 'vision.scanTimeoutHelp';
         });
-        debugPrint('Medical document polling timed out after $maxPollAttempts attempts.');
+        debugPrint(
+          'Medical document polling timed out after $maxPollAttempts attempts.',
+        );
         return;
       }
 
       try {
-        final resp = await http.get(
-          Uri.parse('$baseUrl/api/medical-documents/$docId'),
-          headers: {'Authorization': 'Bearer $token'},
-        ).timeout(const Duration(seconds: 8));
+        final resp = await http
+            .get(
+              Uri.parse('$baseUrl/api/medical-documents/$docId'),
+              headers: {'Authorization': 'Bearer $token'},
+            )
+            .timeout(const Duration(seconds: 8));
 
         if (resp.statusCode == 200) {
           final data = jsonDecode(resp.body);
           final status = data['processingStatus'] as String;
-          debugPrint('Poll attempt $pollAttempts: Document $docId status is $status');
+          debugPrint(
+            'Poll attempt $pollAttempts: Document $docId status is $status',
+          );
 
           if (status == 'COMPLETED') {
             timer.cancel();
-            debugPrint('=== COMPLETED JSON ===\n${resp.body}\n=== END ===');
             final result = MedicalDocumentResult.fromJson(data);
-            debugPrint('aiSummary from fromJson: ${result.aiSummary?.length} chars');
             if (!mounted) return;
             setState(() {
               _isPolling = false;
@@ -298,11 +296,9 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
             if (!mounted) return;
             setState(() {
               _isPolling = false;
-              _statusMessage = 'Processing failed. Please try again.';
+              _scanErrorKey = 'vision.scanRetryHelp';
             });
           }
-        } else {
-          debugPrint('Poll attempt $pollAttempts received status ${resp.statusCode}: ${resp.body}');
         }
       } catch (e, stack) {
         debugPrint('Poll attempt $pollAttempts error: $e\n$stack');
@@ -335,6 +331,8 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
               SliverToBoxAdapter(child: _buildImagePicker(isDark)),
               if (_isUploading || _isPolling)
                 SliverToBoxAdapter(child: _buildProcessingIndicator(isDark)),
+              if (_scanErrorKey != null)
+                SliverToBoxAdapter(child: _buildScanError()),
               if (_result != null) ...[
                 SliverToBoxAdapter(child: _buildConfidenceBadge(isDark)),
                 if ((_result?.ocrConfidence ?? 1.0) < 0.75)
@@ -360,95 +358,52 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
   // ─── Header ───────────────────────────────────────────────────────────────
 
   Widget _buildHeader(bool isDark) {
+    final colors = Theme.of(context).colorScheme;
+    final l10n = context.l10n;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
       child: Row(
         children: [
-          Semantics(
-            button: true,
-            label: 'Back',
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: () => Navigator.pop(context),
-                  splashColor: Colors.white.withValues(alpha: 0.18),
-                  highlightColor: Colors.white.withValues(alpha: 0.10),
-                  child: GlassContainer(
-                    padding: const EdgeInsets.all(10),
-                    borderRadius: BorderRadius.circular(14),
-                    child: Icon(Icons.arrow_back_ios_new_rounded,
-                        size: 18,
-                        color: isDark ? const Color(0xFFE0EAF3) : const Color(0xFF1D232B)),
-                  ),
-                ),
-              ),
-            ),
+          IconButton(
+            tooltip: l10n.tr('common.back'),
+            onPressed: () => Navigator.pop(context),
+            icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 19),
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: 8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(context.l10n.tr('vision.title'),
-                    style: GoogleFonts.outfit(
+                Semantics(
+                  header: true,
+                  child: Text(
+                    l10n.tr('vision.title'),
+                    style: TextStyle(
+                      fontFamily: 'Outfit',
                       fontSize: 22,
                       fontWeight: FontWeight.w800,
-                      color: isDark ? const Color(0xFFE8EEF3) : const Color(0xFF171A1F),
-                    )),
-                Text(context.l10n.tr('vision.subtitle'),
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: isDark ? const Color(0xFF9FB0C0) : const Color(0xFF667384),
-                    )),
-              ],
-            ),
-          ),
-          Semantics(
-            button: true,
-            label: context.l10n.tr('vision.historyTooltip'),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: () => Navigator.pushNamed(context, '/medical-vision-history'),
-                  splashColor: Colors.white.withValues(alpha: 0.18),
-                  highlightColor: Colors.white.withValues(alpha: 0.10),
-                  child: GlassContainer(
-                    padding: const EdgeInsets.all(10),
-                    borderRadius: BorderRadius.circular(14),
-                    child: Icon(Icons.history_rounded,
-                        size: 18,
-                        color: isDark
-                            ? const Color(0xFFE0EAF3)
-                            : const Color(0xFF1D232B)),
+                      color: colors.onSurface,
+                    ),
                   ),
                 ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(20),
-              gradient: const LinearGradient(
-                  colors: [Color(0xFF14B8A6), Color(0xFF06B6D4)]),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.auto_awesome, size: 12, color: Colors.white),
-                const SizedBox(width: 4),
-                Text(context.l10n.tr('vision.aiAssisted'),
-                    style: GoogleFonts.outfit(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white)),
+                Text(
+                  l10n.tr('vision.subtitle'),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isDark
+                        ? const Color(0xFFADBCCB)
+                        : const Color(0xFF485A6B),
+                  ),
+                ),
               ],
             ),
+          ),
+          const SizedBox(width: 8),
+          IconButton(
+            tooltip: l10n.tr('vision.historyTooltip'),
+            onPressed: () =>
+                Navigator.pushNamed(context, '/medical-vision-history'),
+            icon: const Icon(Icons.history_rounded, size: 21),
           ),
         ],
       ),
@@ -483,7 +438,8 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
               )
             else
               Container(
-                height: 160,
+                constraints: const BoxConstraints(minHeight: 160),
+                padding: const EdgeInsets.all(12),
                 width: double.infinity,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(16),
@@ -509,26 +465,29 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                 ),
               ),
             const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: _actionButton(
-                    icon: Icons.camera_alt_rounded,
-                    label: context.l10n.tr('vision.camera'),
-                    onTap: () => _pickImage(ImageSource.camera),
-                    isDark: isDark,
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: _actionButton(
+                      icon: Icons.camera_alt_rounded,
+                      label: context.l10n.tr('vision.camera'),
+                      onTap: () => _pickImage(ImageSource.camera),
+                      isDark: isDark,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _actionButton(
-                    icon: Icons.photo_library_rounded,
-                    label: context.l10n.tr('vision.gallery'),
-                    onTap: () => _pickImage(ImageSource.gallery),
-                    isDark: isDark,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _actionButton(
+                      icon: Icons.photo_library_rounded,
+                      label: context.l10n.tr('vision.gallery'),
+                      onTap: () => _pickImage(ImageSource.gallery),
+                      isDark: isDark,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
             if (_selectedImage != null && !_isUploading && !_isPolling) ...[
               const SizedBox(height: 14),
@@ -549,31 +508,36 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                         splashColor: Colors.white.withValues(alpha: 0.18),
                         highlightColor: Colors.white.withValues(alpha: 0.10),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 16,
+                          ),
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(16),
                             gradient: const LinearGradient(
-                                colors: [Color(0xFF14B8A6), Color(0xFF06B6D4)]),
+                              colors: AppColors.primaryActionGradient,
+                            ),
                             boxShadow: [
                               BoxShadow(
                                 color: AppColors.teal.withValues(alpha: 0.35),
                                 blurRadius: 14,
                                 offset: const Offset(0, 6),
-                              )
+                              ),
                             ],
                           ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const Icon(Icons.auto_awesome,
-                                  color: Colors.white, size: 20),
-                              const SizedBox(width: 8),
-                              Text(context.l10n.tr('vision.analyze'),
-                                  style: GoogleFonts.outfit(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 16,
-                                      color: Colors.white)),
-                            ],
+                          child: CenteredButtonLabel(
+                            label: context.l10n.tr('vision.analyze'),
+                            leading: const Icon(
+                              Icons.auto_awesome,
+                              color: Colors.white,
+                              size: 20,
+                            ),
+                            style: const TextStyle(
+                              fontFamily: 'Outfit',
+                              fontWeight: FontWeight.w700,
+                              fontSize: 16,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       ),
@@ -607,20 +571,18 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
             splashColor: accentColor.withValues(alpha: 0.15),
             highlightColor: accentColor.withValues(alpha: 0.08),
             child: GlassContainer(
-              padding: const EdgeInsets.symmetric(vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
               borderRadius: BorderRadius.circular(14),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(icon, size: 18, color: accentColor),
-                  const SizedBox(width: 6),
-                  Text(label,
-                      style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          color: isDark
-                              ? const Color(0xFFD5E1EB)
-                              : const Color(0xFF1D232B))),
-                ],
+              child: CenteredButtonLabel(
+                label: label,
+                leading: Icon(icon, size: 18, color: accentColor),
+                spacing: 6,
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: isDark
+                      ? const Color(0xFFD5E1EB)
+                      : const Color(0xFF1D232B),
+                ),
               ),
             ),
           ),
@@ -640,38 +602,68 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
         border: Border.all(color: AppColors.teal.withValues(alpha: 0.3)),
         child: Column(
           children: [
-            AnimatedBuilder(
-              animation: _pulseAnimation,
-              builder: (context, _) => Opacity(
-                opacity: _pulseAnimation.value,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Color(0xFF14B8A6))),
-                    const SizedBox(width: 12),
-                    Text('AI Processing',
-                        style: GoogleFonts.outfit(
-                            fontWeight: FontWeight.w700,
-                            color: isDark
-                                ? const Color(0xFFE8EEF3)
-                                : const Color(0xFF171A1F))),
-                  ],
-                ),
+            CenteredButtonLabel(
+              label: context.l10n.tr('vision.processing'),
+              leading: MediaQuery.disableAnimationsOf(context)
+                  ? const Icon(Icons.hourglass_empty_rounded, size: 18)
+                  : const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Color(0xFF14B8A6),
+                      ),
+                    ),
+              style: const TextStyle(
+                fontFamily: 'Outfit',
+                fontWeight: FontWeight.w700,
               ),
             ),
             const SizedBox(height: 10),
-            Text(_statusMessage,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                    fontSize: 13,
-                    color: isDark
-                        ? const Color(0xFF9FB0C0)
-                        : const Color(0xFF667384))),
+            Text(
+              _statusMessage,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                color: isDark
+                    ? const Color(0xFF9FB0C0)
+                    : const Color(0xFF667384),
+              ),
+            ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildScanError() {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Semantics(
+        liveRegion: true,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: colors.errorContainer,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.error_outline_rounded,
+                  color: colors.onErrorContainer,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    context.l10n.tr(_scanErrorKey!),
+                    style: TextStyle(color: colors.onErrorContainer),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -863,8 +855,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                     color: Color(0xFF8B5CF6), size: 18),
                 const SizedBox(width: 8),
                 Text('ASHA Action Items',
-                    style: GoogleFonts.outfit(
-                        fontWeight: FontWeight.w700,
+                    style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w700,
                         color: isDark
                             ? const Color(0xFFE8EEF3)
                             : const Color(0xFF171A1F))),
@@ -937,8 +928,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text('AI Clinical Summary',
-                      style: GoogleFonts.outfit(
-                          fontWeight: FontWeight.w700,
+                      style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w700,
                           color: isDark
                               ? const Color(0xFFE8EEF3)
                               : const Color(0xFF171A1F))),
@@ -1088,8 +1078,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
             children: [
               Expanded(
                 child: Text(med.name,
-                    style: GoogleFonts.outfit(
-                        fontWeight: FontWeight.w700,
+                    style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w700,
                         fontSize: 15,
                         color: isDark
                             ? const Color(0xFFE8EEF3)
@@ -1147,6 +1136,9 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
 
   Widget _buildLabResultsSection(bool isDark) {
     final labs = _result?.labResults ?? [];
+    final unassessed = labs
+        .where((lab) => lab.severity == unassessedLabStatus)
+        .length;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
       child: GlassContainer(
@@ -1159,87 +1151,19 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
             const SizedBox(height: 14),
             if (labs.isEmpty)
               _emptyState('No lab results extracted', isDark)
-            else
-              ...labs.map((l) => _labResultRow(l, isDark)),
+            else ...[
+              if (unassessed > 0) LabReviewNotice(count: unassessed),
+              for (final lab in labs)
+                LabResultCard(
+                  testName: lab.testName,
+                  value: lab.value,
+                  unit: lab.unit,
+                  referenceRange: lab.referenceRange,
+                  severity: lab.severity,
+                ),
+            ],
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _labResultRow(MedicalLabResult lab, bool isDark) {
-    Color severityColor;
-    IconData severityIcon;
-    switch (lab.severity) {
-      case 'CRITICAL':
-        severityColor = const Color(0xFFDC2626);
-        severityIcon = Icons.warning_rounded;
-        break;
-      case 'HIGH':
-        severityColor = const Color(0xFFEF4444);
-        severityIcon = Icons.arrow_upward_rounded;
-        break;
-      case 'LOW':
-        severityColor = const Color(0xFFF59E0B);
-        severityIcon = Icons.arrow_downward_rounded;
-        break;
-      default:
-        severityColor = const Color(0xFF22C55E);
-        severityIcon = Icons.check_rounded;
-    }
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: severityColor.withValues(alpha: 0.4)),
-        color: severityColor.withValues(alpha: isDark ? 0.07 : 0.04),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(lab.testName,
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                if (lab.referenceRange.isNotEmpty)
-                  Text('Ref: ${lab.referenceRange}',
-                      style: TextStyle(
-                          fontSize: 11,
-                          color: isDark
-                              ? const Color(0xFF9FB0C0)
-                              : const Color(0xFF667384))),
-              ],
-            ),
-          ),
-          Text('${lab.value} ${lab.unit}',
-              style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: severityColor,
-                  fontFeatures: [const FontFeature.tabularFigures()])),
-          const SizedBox(width: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: severityColor.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(severityIcon, size: 10, color: severityColor),
-                const SizedBox(width: 3),
-                Text(lab.severity,
-                    style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: severityColor)),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -1251,7 +1175,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 10),
       child: Semantics(
         button: true,
-        label: 'Confirm and save medical record',
+        label: context.l10n.tr('vision.confirmSave'),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(18),
           child: Material(
@@ -1264,31 +1188,37 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
               splashColor: Colors.white.withValues(alpha: 0.18),
               highlightColor: Colors.white.withValues(alpha: 0.10),
               child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 18),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 18,
+                ),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(18),
                   gradient: const LinearGradient(
-                      colors: [Color(0xFF14B8A6), Color(0xFF06B6D4)]),
+                    colors: AppColors.primaryActionGradient,
+                  ),
                   boxShadow: [
                     BoxShadow(
                       color: AppColors.teal.withValues(alpha: 0.4),
                       blurRadius: 16,
                       offset: const Offset(0, 6),
-                    )
+                    ),
                   ],
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(Icons.check_circle_rounded,
-                        color: Colors.white, size: 22),
-                    const SizedBox(width: 10),
-                    Text(context.l10n.tr('vision.confirmSave'),
-                        style: GoogleFonts.outfit(
-                            fontWeight: FontWeight.w800,
-                            fontSize: 17,
-                            color: Colors.white)),
-                  ],
+                child: CenteredButtonLabel(
+                  label: context.l10n.tr('vision.confirmSave'),
+                  leading: const Icon(
+                    Icons.check_circle_rounded,
+                    color: Colors.white,
+                    size: 22,
+                  ),
+                  spacing: 10,
+                  style: const TextStyle(
+                    fontFamily: 'Outfit',
+                    fontWeight: FontWeight.w800,
+                    fontSize: 17,
+                    color: Colors.white,
+                  ),
                 ),
               ),
             ),
@@ -1341,8 +1271,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
             color: isDark ? AppColors.accentCyan : AppColors.teal),
         const SizedBox(width: 8),
         Text(title,
-            style: GoogleFonts.outfit(
-                fontWeight: FontWeight.w700,
+            style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w700,
                 fontSize: 16,
                 color: isDark
                     ? const Color(0xFFE8EEF3)

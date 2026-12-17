@@ -279,8 +279,12 @@ class Step2PatientDetails extends ConsumerWidget {
   ) {
     final theme = Theme.of(context);
     final photoPath = patient.photoPath;
-    final hasPhoto =
-        photoPath != null && photoPath.isNotEmpty && File(photoPath).existsSync();
+    final hasPhoto = photoPath != null && photoPath.trim().isNotEmpty;
+    final placeholder = Icon(
+      Icons.person,
+      size: 42,
+      color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
+    );
 
     return Center(
       child: Column(
@@ -293,15 +297,18 @@ class Step2PatientDetails extends ConsumerWidget {
                 CircleAvatar(
                   radius: 42,
                   backgroundColor: theme.colorScheme.surfaceContainer,
-                  backgroundImage: hasPhoto ? FileImage(File(photoPath)) : null,
-                  child: !hasPhoto
-                      ? Icon(
-                          Icons.person,
-                          size: 42,
-                          color:
-                              theme.colorScheme.onSurface.withValues(alpha: 0.55),
+                  child: hasPhoto
+                      ? ClipOval(
+                          child: Image.file(
+                            File(photoPath),
+                            width: 84,
+                            height: 84,
+                            cacheWidth: (84 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => placeholder,
+                          ),
                         )
-                      : null,
+                      : placeholder,
                 ),
                 Container(
                   padding: const EdgeInsets.all(6),
@@ -400,9 +407,7 @@ class Step2PatientDetails extends ConsumerWidget {
   Future<String> _persistPickedImage(XFile image) async {
     final docsDir = await getApplicationDocumentsDirectory();
     final photosDir = Directory(p.join(docsDir.path, 'patient_photos'));
-    if (!photosDir.existsSync()) {
-      photosDir.createSync(recursive: true);
-    }
+    await photosDir.create(recursive: true);
 
     final ext = p.extension(image.path).isNotEmpty ? p.extension(image.path) : '.jpg';
     final fileName = 'patient_${DateTime.now().microsecondsSinceEpoch}$ext';

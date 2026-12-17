@@ -1,8 +1,13 @@
 import 'dart:async';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../offline/connectivity_service.dart';
+import '../offline/family_offline_service.dart';
 import '../offline/family_sync_service.dart';
+import '../offline/reconnect_sync.dart';
 import '../offline/patient_sync_service.dart';
 import '../offline/task_sync_service.dart';
 import '../providers/family_provider.dart';
@@ -25,11 +30,12 @@ class DashboardBootstrapState {
     bool? isBootstrapping,
     bool? isSyncing,
     String? error,
+    bool clearError = false,
   }) {
     return DashboardBootstrapState(
       isBootstrapping: isBootstrapping ?? this.isBootstrapping,
       isSyncing: isSyncing ?? this.isSyncing,
-      error: error ?? this.error,
+      error: clearError ? null : error ?? this.error,
     );
   }
 }
@@ -39,8 +45,43 @@ final dashboardBootstrapProvider =
       DashboardBootstrapNotifier.new,
     );
 
-class DashboardBootstrapNotifier extends StateNotifier<DashboardBootstrapState> {
-  DashboardBootstrapNotifier(this.ref) : super(const DashboardBootstrapState());
+class DashboardBootstrapNotifier
+    extends StateNotifier<DashboardBootstrapState> {
+  DashboardBootstrapNotifier(this.ref)
+    : super(const DashboardBootstrapState()) {
+    _reconnect = ReconnectSync(_syncFromReconnect);
+    _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
+      if (results.any((result) => result != ConnectivityResult.none)) {
+        if (_active) _reconnect.request();
+      } else {
+        _reconnect.cancel();
+      }
+    }, onError: (Object _, StackTrace _) {});
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        _active = true;
+        _reconnect.request();
+      },
+      onPause: () {
+        _active = false;
+        _reconnect.cancel();
+      },
+    );
+  }
+
+  late final ReconnectSync _reconnect;
+  late final StreamSubscription<List<ConnectivityResult>> _connectivitySub;
+  late final AppLifecycleListener _lifecycle;
+  bool _active = true;
+  Future<bool>? _syncInFlight;
+
+  @override
+  void dispose() {
+    _reconnect.dispose();
+    unawaited(_connectivitySub.cancel());
+    _lifecycle.dispose();
+    super.dispose();
+  }
 
   final Ref ref;
 
@@ -50,14 +91,11 @@ class DashboardBootstrapNotifier extends StateNotifier<DashboardBootstrapState> 
 
   Future<void> bootstrapDashboard() async {
     if (state.isBootstrapping) return;
-    state = state.copyWith(isBootstrapping: true, error: null);
+    state = state.copyWith(isBootstrapping: true, clearError: true);
 
     try {
       final token = await ref.read(loginProvider.notifier).getValidToken();
-      if (token == null) {
-        state = state.copyWith(isBootstrapping: false);
-        return;
-      }
+      if (token == null || !mounted) return;
 
       await Future.wait([
         ref.read(taskListProvider.notifier).loadTasks(token),
@@ -67,54 +105,86 @@ class DashboardBootstrapNotifier extends StateNotifier<DashboardBootstrapState> 
 
       await syncAll(token);
     } catch (e) {
-      state = state.copyWith(error: e.toString());
+      if (mounted) state = state.copyWith(error: e.toString());
     } finally {
-      state = state.copyWith(isBootstrapping: false);
+      if (mounted) state = state.copyWith(isBootstrapping: false);
+    }
+  }
+
+  Future<bool> _syncFromReconnect() async {
+    if (!mounted || !_active) return true;
+    try {
+      final token = await ref.read(loginProvider.notifier).getValidToken();
+      if (token == null || !mounted || !_active) return true;
+      return await _syncOnce(token);
+    } catch (_) {
+      // Bounded retry, cancelled when the route provider is disposed.
+      return false;
     }
   }
 
   Future<void> syncAllIfPossible() async {
-    final token = await ref.read(loginProvider.notifier).getValidToken();
-    if (token == null) return;
-    await syncAll(token);
+    await _syncFromReconnect();
   }
 
   Future<void> syncAll(String token) async {
-    if (state.isSyncing) return;
-    state = state.copyWith(isSyncing: true, error: null);
+    await _syncOnce(token);
+  }
 
+  /// A manual sync and a reconnect can arrive at the same time.
+  Future<bool> _syncOnce(String token) {
+    final running = _syncInFlight;
+    if (running != null) return running;
+    final next = _performSync(token).whenComplete(() {
+      _syncInFlight = null;
+    });
+    return _syncInFlight = next;
+  }
+
+  Future<bool> _performSync(String token) async {
+    if (!mounted) return true;
+    state = state.copyWith(isSyncing: true, clearError: true);
     try {
+      if (!await ConnectivityService().isOnline()) return false;
+      if (!mounted) return true;
       final results = await Future.wait<Object>([
         _patientSyncService.sync(token),
         _taskSyncService.sync(token),
         _familySyncService.syncPendingFamilies(token),
       ]);
-
-      final patientSynced = results[0] as bool;
+      if (!mounted) return true;
+      final status = PatientSyncService.syncStatus.value;
       final taskSynced = results[1] as bool;
       final familySynced = results[2] as int;
 
-      if (patientSynced) {
-        await ref.read(patientListProvider.notifier).loadPatients(token);
-      }
+      // Even a partially successful sync may have resolved other rows.
+      await Future.wait([
+        ref.read(patientListProvider.notifier).loadPatients(token),
+        if (taskSynced) ref.read(taskListProvider.notifier).loadTasks(token),
+        if (familySynced > 0)
+          ref.read(familyListProvider.notifier).loadFamilies(token),
+      ]);
 
-      if (taskSynced) {
-        await ref.read(taskListProvider.notifier).loadTasks(token);
+      // Conflicts require review rather than automatic retries.
+      final pendingFamilies = await FamilyOfflineService().getPendingFamilies();
+      return status.totalQueueCount == 0 &&
+          taskSynced &&
+          pendingFamilies.isEmpty;
+    } catch (_) {
+      if (mounted) {
+        state = state.copyWith(
+          error: 'Unable to sync. Your offline changes are still saved.',
+        );
       }
-
-      if (familySynced > 0) {
-        await ref.read(familyListProvider.notifier).loadFamilies(token);
-      }
-    } catch (e) {
-      state = state.copyWith(error: e.toString());
+      return false;
     } finally {
-      state = state.copyWith(isSyncing: false);
+      if (mounted) state = state.copyWith(isSyncing: false);
     }
   }
 
   Future<void> refreshPatients() async {
     final token = await ref.read(loginProvider.notifier).getValidToken();
-    if (token == null) return;
+    if (token == null || !mounted) return;
     await ref.read(patientListProvider.notifier).loadPatients(token);
   }
 }

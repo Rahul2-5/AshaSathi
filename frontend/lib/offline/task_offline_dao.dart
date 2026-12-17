@@ -7,65 +7,81 @@ class TaskOfflineDao {
   final AppDatabaseOffline _db = AppDatabaseOffline();
 
   Future<int> insert(TaskOfflineEntity task) async {
-  final db = await _db.database;
-  return await db.insert(
-    AppDatabaseOffline.taskTable,
-    task.toMap(),
-    conflictAlgorithm: ConflictAlgorithm.replace,
-  );
-}
-
-  Future<void> upsertSynced(TaskOfflineEntity task) async {
     final db = await _db.database;
-
-    Map<String, dynamic>? existing;
-
-    if (task.serverId != null) {
-      final byServerId = await db.query(
-        AppDatabaseOffline.taskTable,
-        where: 'serverId = ?',
-        whereArgs: [task.serverId],
-        limit: 1,
-      );
-      if (byServerId.isNotEmpty) {
-        existing = byServerId.first;
-      }
-    }
-
-    final byUuid = await db.query(
+    return await db.insert(
       AppDatabaseOffline.taskTable,
-      where: 'uuid = ?',
-      whereArgs: [task.uuid],
-      limit: 1,
-    );
-    if (existing == null && byUuid.isNotEmpty) {
-      existing = byUuid.first;
-    }
-
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final payload = {
-      ...task.toMap(),
-      'syncStatus': SyncStatusOffline.synced,
-      'updatedAt': now,
-    };
-
-    if (existing == null) {
-      await db.insert(
-        AppDatabaseOffline.taskTable,
-        payload,
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
-      return;
-    }
-
-    await db.update(
-      AppDatabaseOffline.taskTable,
-      payload,
-      where: 'localId = ?',
-      whereArgs: [existing['localId']],
+      task.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
     );
   }
 
+  Future<TaskOfflineEntity> upsertSynced(
+    TaskOfflineEntity task, {
+    bool fromRefresh = false,
+  }) async {
+    final db = await _db.database;
+    const table = AppDatabaseOffline.taskTable;
+    return db.transaction((txn) async {
+      final byServerId = task.serverId == null
+          ? <Map<String, Object?>>[]
+          : await txn.query(
+              table,
+              where: 'serverId = ?',
+              whereArgs: [task.serverId],
+              limit: 1,
+            );
+      final matches = byServerId.isNotEmpty
+          ? byServerId
+          : await txn.query(
+              table,
+              where: 'uuid = ?',
+              whereArgs: [task.uuid],
+              limit: 1,
+            );
+      final existing = matches.isEmpty ? null : matches.first;
+      if (fromRefresh &&
+          existing != null &&
+          existing['syncStatus'] != SyncStatusOffline.synced) {
+        return TaskOfflineEntity.fromMap(existing);
+      }
+
+      final payload = {
+        ...task.toMap(),
+        // A server GET may only have a numeric ID. Don't change the ID that
+        // offline edits and deletes use to address the existing SQLite row.
+        if (existing != null) 'uuid': existing['uuid'],
+        'syncStatus': SyncStatusOffline.synced,
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      };
+
+      if (existing == null) {
+        final id = await txn.insert(table, payload);
+        return TaskOfflineEntity.fromMap({...payload, 'localId': id});
+      }
+
+      await txn.update(
+        table,
+        payload,
+        where: 'localId = ?',
+        whereArgs: [existing['localId']],
+      );
+      return TaskOfflineEntity.fromMap({
+        ...payload,
+        'localId': existing['localId'],
+      });
+    });
+  }
+
+  /// Read pending edits and tombstones together as one SQLite snapshot.
+  Future<List<TaskOfflineEntity>> getQueuedChanges() async {
+    final db = await _db.database;
+    final rows = await db.query(
+      AppDatabaseOffline.taskTable,
+      where: 'syncStatus != ?',
+      whereArgs: [SyncStatusOffline.synced],
+    );
+    return rows.map(TaskOfflineEntity.fromMap).toList();
+  }
 
   Future<List<TaskOfflineEntity>> getPending() async {
     final db = await _db.database;
@@ -102,17 +118,11 @@ class TaskOfflineDao {
     return result.map(TaskOfflineEntity.fromMap).toList();
   }
 
-  Future<void> markSynced({
-    required int localId,
-    required int serverId,
-  }) async {
+  Future<void> markSynced({required int localId, required int serverId}) async {
     final db = await _db.database;
     await db.update(
       AppDatabaseOffline.taskTable,
-      {
-        'syncStatus': SyncStatusOffline.synced,
-        'serverId': serverId,
-      },
+      {'syncStatus': SyncStatusOffline.synced, 'serverId': serverId},
       where: 'localId = ?',
       whereArgs: [localId],
     );
@@ -135,7 +145,8 @@ class TaskOfflineDao {
     if (existing.isEmpty) return;
 
     final current = existing.first;
-    final currentSync = (current['syncStatus'] as int?) ?? SyncStatusOffline.synced;
+    final currentSync =
+        (current['syncStatus'] as int?) ?? SyncStatusOffline.synced;
     final nextSync = currentSync == SyncStatusOffline.pending
         ? SyncStatusOffline.pending
         : SyncStatusOffline.updated;
