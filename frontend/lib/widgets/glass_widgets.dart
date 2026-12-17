@@ -649,6 +649,8 @@ class GlassButton extends StatelessWidget {
     final colors = gradientColors ?? [AppColors.teal, AppColors.accentCyan];
     final radius = borderRadius ?? BorderRadius.circular(18);
     final isDisabled = onPressed == null || isLoading;
+    final labelHeight = MediaQuery.textScalerOf(context).scale(17) * 2 + 12;
+    final buttonHeight = labelHeight > height ? labelHeight : height;
 
     return Semantics(
       button: true,
@@ -656,7 +658,7 @@ class GlassButton extends StatelessWidget {
       label: label,
       child: Container(
         width: width,
-        height: height,
+        height: buttonHeight,
         decoration: BoxDecoration(
           borderRadius: radius,
           gradient: LinearGradient(
@@ -698,7 +700,7 @@ class GlassButton extends StatelessWidget {
                     left: 0,
                     right: 0,
                     child: Container(
-                      height: height / 2,
+                      height: buttonHeight / 2,
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
@@ -729,13 +731,18 @@ class GlassButton extends StatelessWidget {
                                 Icon(icon, color: AppColors.white, size: 20),
                                 const SizedBox(width: 8),
                               ],
-                              Text(
-                                label,
-                                style: const TextStyle(
-                                  fontSize: 17,
-                                  color: AppColors.white,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 0.3,
+                              Flexible(
+                                child: Text(
+                                  label,
+                                  textAlign: TextAlign.center,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 17,
+                                    color: AppColors.white,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.3,
+                                  ),
                                 ),
                               ),
                             ],

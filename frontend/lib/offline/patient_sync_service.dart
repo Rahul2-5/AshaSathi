@@ -276,7 +276,7 @@ class PatientSyncService {
         final localPhotoPath = patient.photoPath;
         if (localPhotoPath != null &&
             localPhotoPath.trim().isNotEmpty &&
-            File(localPhotoPath).existsSync()) {
+            await File(localPhotoPath).exists()) {
           try {
             final req = http.MultipartRequest(
               "POST",
@@ -310,9 +310,7 @@ class PatientSyncService {
                 final cacheDir = Directory(
                   p.join(docsDir.path, 'patient_photo_cache'),
                 );
-                if (!cacheDir.existsSync()) {
-                  cacheDir.createSync(recursive: true);
-                }
+                await cacheDir.create(recursive: true);
                 final safeId = patient.uuid.trim().replaceAll(
                   RegExp(r'[^a-zA-Z0-9_-]'),
                   '_',
@@ -325,8 +323,8 @@ class PatientSyncService {
                 );
 
                 final originalFile = File(localPhotoPath);
-                if (originalFile.existsSync() &&
-                    originalFile.path != cachePath) {
+                if (originalFile.path != cachePath &&
+                    await originalFile.exists()) {
                   await originalFile.copy(cachePath);
                   debugPrint(
                     '[PatientSync] Cached original photo to $cachePath to prevent loss',

@@ -9,7 +9,6 @@ import 'package:frontend/utils/patient_photo.dart';
 import 'package:frontend/widgets/common/common_widgets.dart';
 import 'package:frontend/widgets/tappable.dart';
 import 'package:frontend/constants/app_colors.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 
 import '../providers/login_provider.dart';
@@ -116,8 +115,7 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
             centerTitle: true,
             title: Text(
               context.l10n.tr('patient.details'),
-              style: GoogleFonts.outfit(
-                color: isDark ? const Color(0xFFE6EDF3) : Colors.black,
+              style: TextStyle(fontFamily: 'Outfit', color: isDark ? const Color(0xFFE6EDF3) : Colors.black,
                 fontWeight: FontWeight.w700,
                 fontSize: 18,
                 letterSpacing: 0.3,
@@ -531,7 +529,7 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
             icon: const Icon(Icons.document_scanner_rounded, size: 20),
             label: Text(
               'Scan Medical Document',
-              style: GoogleFonts.outfit(fontWeight: FontWeight.w700, fontSize: 14),
+              style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w700, fontSize: 14),
             ),
             onPressed: () async {
               final result = await Navigator.pushNamed(

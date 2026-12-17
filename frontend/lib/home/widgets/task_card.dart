@@ -7,37 +7,34 @@ import '../../providers/login_provider.dart';
 import '../../task/add_task_page.dart';
 import '../../providers/task_provider.dart';
 import '../../task/task_model.dart';
+import '../../task/task_status_presentation.dart';
+
+/// Only build the visible task rows. Newly mounted rows paint immediately,
+/// including when a fast scroll recycles items that were previously off-screen.
+class TaskListSliver extends StatelessWidget {
+  const TaskListSliver({super.key, required this.tasks});
+  final List<TaskModel> tasks;
+
+  @override
+  Widget build(BuildContext context) => SliverList.builder(
+    itemCount: tasks.length,
+    itemBuilder: (_, index) => Padding(
+      key: ValueKey(tasks[index].uuid),
+      padding: const EdgeInsets.only(bottom: 12),
+      child: TaskCard(task: tasks[index]),
+    ),
+  );
+}
 
 class TaskCard extends ConsumerWidget {
   final TaskModel task;
 
   const TaskCard({super.key, required this.task});
 
-  Color _statusColor() {
-    switch (task.status) {
-      case TaskStatus.urgent:
-        return AppColors.danger;
-      case TaskStatus.completed:
-        return AppColors.success;
-      case TaskStatus.inProgress:
-        return AppColors.warning;
-      default:
-        return AppColors.darkTextTertiary;
-    }
-  }
+  (Color, IconData) _statusStyle(BuildContext context) =>
+      (task.status.color(Theme.of(context).colorScheme), task.status.icon);
 
-  String _statusLabel(BuildContext context) {
-    switch (task.status) {
-      case TaskStatus.urgent:
-        return context.l10n.tr('task.urgent');
-      case TaskStatus.completed:
-        return context.l10n.tr('task.done');
-      case TaskStatus.inProgress:
-        return context.l10n.tr('task.inProgress');
-      default:
-        return context.l10n.tr('task.pending');
-    }
-  }
+  String _statusLabel(BuildContext context) => task.status.label(context);
 
   void _showLoadingDialog(BuildContext context) {
     showDialog(
@@ -89,6 +86,7 @@ class TaskCard extends ConsumerWidget {
   }
 
   Future<void> _showTaskDetailsDialog(BuildContext context) async {
+    final (statusColor, statusIcon) = _statusStyle(context);
     final surfaceColor = AppColors.surface(context);
     final sectionColor = AppColors.surfaceMuted(context);
     final primaryText = AppColors.textPrimary(context);
@@ -113,91 +111,78 @@ class TaskCard extends ConsumerWidget {
               ),
             ],
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFDFF4EC),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Icon(
-                      Icons.assignment_outlined,
-                      color: Color(0xFF18A39B),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 10,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
                       context.l10n.tr('task.taskTitle'),
                       style: TextStyle(
                         color: primaryText,
                         fontWeight: FontWeight.w800,
-                        fontSize: 20,
+                        fontSize: 18,
                       ),
                     ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(statusIcon, color: statusColor, size: 16),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            _statusLabel(context),
+                            style: TextStyle(
+                              color: statusColor,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    decoration: BoxDecoration(
-                      color: _statusColor().withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      _statusLabel(context),
-                      style: TextStyle(
-                        color: _statusColor(),
-                        fontWeight: FontWeight.w700,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: sectionColor,
-                  borderRadius: BorderRadius.circular(12),
+                  ],
                 ),
-                child: Text(
-                  task.title,
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: sectionColor,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    task.title,
+                    style: TextStyle(
+                      color: primaryText,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 16,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  context.l10n.tr('task.taskDescription'),
                   style: TextStyle(
-                    color: primaryText,
+                    color: secondaryText,
                     fontWeight: FontWeight.w700,
-                    fontSize: 16,
+                    fontSize: 13,
                   ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                context.l10n.tr('task.taskDescription'),
-                style: TextStyle(
-                  color: secondaryText,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 13,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Container(
-                width: double.infinity,
-                constraints: const BoxConstraints(maxHeight: 160),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: sectionColor,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: SingleChildScrollView(
+                const SizedBox(height: 6),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: sectionColor,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                   child: Text(
                     task.description.trim().isEmpty ? '-' : task.description,
                     style: TextStyle(
@@ -207,17 +192,17 @@ class TaskCard extends ConsumerWidget {
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close_rounded, size: 18),
-                  label: Text(context.l10n.tr('common.cancel')),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    label: Text(context.l10n.tr('common.cancel')),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -256,91 +241,93 @@ class TaskCard extends ConsumerWidget {
               ),
             ],
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFFE3E8),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Icon(
-                      Icons.delete_outline,
-                      color: Color(0xFFD64242),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      context.l10n.tr('task.deleteTask'),
-                      style: TextStyle(
-                        color: primaryText,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 20,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: sectionColor,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    Text(
-                      task.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: primaryText,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 15,
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFE3E8),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.delete_outline,
+                        color: Color(0xFFD64242),
                       ),
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      context.l10n.tr('task.deleteTaskConfirm'),
-                      style: TextStyle(color: secondaryText, height: 1.3),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        context.l10n.tr('task.deleteTask'),
+                        style: TextStyle(
+                          color: primaryText,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 20,
+                        ),
+                      ),
                     ),
                   ],
                 ),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton.icon(
-                    onPressed: () => Navigator.pop(context, false),
-                    icon: const Icon(Icons.close_rounded, size: 18),
-                    label: Text(context.l10n.tr('common.cancel')),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: sectionColor,
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                  const SizedBox(width: 8),
-                  ElevatedButton.icon(
-                    onPressed: () => Navigator.pop(context, true),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFD64242),
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        task.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: primaryText,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 15,
+                        ),
                       ),
-                    ),
-                    icon: const Icon(Icons.delete_forever_outlined, size: 18),
-                    label: Text(context.l10n.tr('common.delete')),
+                      const SizedBox(height: 6),
+                      Text(
+                        context.l10n.tr('task.deleteTaskConfirm'),
+                        style: TextStyle(color: secondaryText, height: 1.3),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-            ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () => Navigator.pop(context, false),
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                      label: Text(context.l10n.tr('common.cancel')),
+                    ),
+                    ElevatedButton.icon(
+                      onPressed: () => Navigator.pop(context, true),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFD64242),
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      icon: const Icon(Icons.delete_forever_outlined, size: 18),
+                      label: Text(context.l10n.tr('common.delete')),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -410,7 +397,9 @@ class TaskCard extends ConsumerWidget {
       decoration: BoxDecoration(
         color: const Color(0xFFD64242).withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFD64242).withValues(alpha: 0.30)),
+        border: Border.all(
+          color: const Color(0xFFD64242).withValues(alpha: 0.30),
+        ),
       ),
       child: const Row(
         mainAxisAlignment: MainAxisAlignment.end,
@@ -432,16 +421,18 @@ class TaskCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
+    final (statusColor, icon) = _statusStyle(context);
     return Dismissible(
       key: Key('task-${task.uuid}'),
       direction: DismissDirection.endToStart,
       background: _buildDeleteBackground(context),
       confirmDismiss: (direction) async {
         final confirm = await _showDeleteConfirmDialog(context);
-        if (confirm != true) return false;
+        if (!context.mounted || confirm != true) return false;
 
         final token = await ref.read(loginProvider.notifier).getValidToken();
-        if (token == null || token.isEmpty) return false;
+        if (!context.mounted || token == null || token.isEmpty) return false;
 
         if (context.mounted) {
           _showStyledSnackBar(
@@ -490,207 +481,191 @@ class TaskCard extends ConsumerWidget {
       },
       onDismissed: (_) {},
       child: Material(
-        color: Colors.transparent,
+        color: AppColors.surface(context),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: AppColors.border(context)),
+        ),
         child: InkWell(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(16),
           onTap: () => _showTaskDetailsDialog(context),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
-          decoration: BoxDecoration(
-            color: AppColors.surface(context),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AppColors.border(context)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.03),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFDFF4EC),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: const Center(
-                  child: Icon(
-                    Icons.assignment,
-                    color: Color(0xFF18A39B),
-                    size: 20,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 4, 6, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            task.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 14,
-                              color: AppColors.textPrimary(context),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          height: 26,
-                          alignment: Alignment.center,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          decoration: BoxDecoration(
-                            color: _statusColor().withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(20),
+                    Expanded(
+                      child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: DecoratedBox(
+                          decoration: ShapeDecoration(
+                            color: statusColor.withValues(alpha: .09),
+                            shape: const StadiumBorder(),
                           ),
                           child: Padding(
-                            padding: const EdgeInsets.only(top: 1),
-                            child: Text(
-                              task.status == TaskStatus.urgent
-                                  ? _statusLabel(context).toUpperCase()
-                                  : _statusLabel(context),
-                              style: TextStyle(
-                                color: _statusColor(),
-                                fontWeight: FontWeight.w700,
-                                fontSize: 11,
-                                letterSpacing: 0.2,
-                                height: 1.1,
-                              ),
-                              textAlign: TextAlign.center,
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 5,
+                              horizontal: 10,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(icon, size: 15, color: statusColor),
+                                const SizedBox(width: 5),
+                                Flexible(
+                                  child: Text(
+                                    _statusLabel(context),
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 12,
+                                      color: statusColor,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      task.description,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: AppColors.textTertiary(context),
-                        fontSize: 12,
                       ),
+                    ),
+                    IconButton(
+                      icon: Icon(
+                        Icons.edit_outlined,
+                        color: scheme.primary,
+                        size: 21,
+                      ),
+                      onPressed: () async {
+                        await Navigator.of(context).push<bool>(
+                          MaterialPageRoute(
+                            builder: (_) => AddTaskPage(initialTask: task),
+                          ),
+                        );
+                      },
+                      tooltip: context.l10n.tr('task.editTask'),
+                    ),
+                    IconButton(
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        color: scheme.error,
+                        size: 20,
+                      ),
+                      tooltip: context.l10n.tr('task.deleteTask'),
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      padding: const EdgeInsets.all(10),
+                      onPressed: () async {
+                        final confirm = await _showDeleteConfirmDialog(context);
+
+                        if (!context.mounted) return;
+
+                        if (confirm == true) {
+                          final token = await ref
+                              .read(loginProvider.notifier)
+                              .getValidToken();
+                          if (token == null || token.isEmpty) return;
+                          if (!context.mounted) return;
+                          _showLoadingDialog(context);
+
+                          // Fire deletion in background so UI is not blocked by network latency.
+                          final deleteFuture = ref
+                              .read(taskListProvider.notifier)
+                              .deleteTaskWithUuid(
+                                task.id ?? -1,
+                                task.uuid,
+                                token,
+                              );
+
+                          // Immediately hide the modal so user can continue interacting.
+                          if (context.mounted) _hideLoadingDialog(context);
+
+                          // Give immediate feedback that deletion started.
+                          if (context.mounted) {
+                            _showStyledSnackBar(
+                              context,
+                              message: 'Deleting...',
+                              accent: const Color(0xFFDD8A2A),
+                              icon: Icons.delete_outline,
+                            );
+                          }
+
+                          // When the background delete completes, show final status.
+                          deleteFuture
+                              .then((deleted) {
+                                if (!context.mounted) return;
+                                if (deleted) {
+                                  _showStyledSnackBar(
+                                    context,
+                                    message: context.l10n.tr(
+                                      'task.deletedSuccessfully',
+                                    ),
+                                    accent: const Color(0xFFD64242),
+                                    icon: Icons.delete_outline,
+                                  );
+                                } else {
+                                  _showStyledSnackBar(
+                                    context,
+                                    message: context.l10n.tr(
+                                      'task.markedDeletion',
+                                    ),
+                                    accent: const Color(0xFFDD8A2A),
+                                    icon: Icons.cloud_off_outlined,
+                                  );
+                                }
+                              })
+                              .catchError((e) {
+                                if (!context.mounted) return;
+                                _showStyledSnackBar(
+                                  context,
+                                  message: context.l10n.tr(
+                                    'task.errorDeleting',
+                                    args: {'error': e.toString()},
+                                  ),
+                                  accent: const Color(0xFFD64242),
+                                  icon: Icons.error_outline,
+                                );
+                              });
+                        }
+                      },
                     ),
                   ],
                 ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.edit_outlined, color: Color(0xFF18A39B)),
-                onPressed: () async {
-                  final edited = await Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => AddTaskPage(initialTask: task),
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Text(
+                    task.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 16,
+                      color: scheme.onSurface,
                     ),
-                  );
-
-                  if (!context.mounted) return;
-                  if (edited == true) {
-                    final token = await ref
-                        .read(loginProvider.notifier)
-                        .getValidToken();
-                    if (token == null || token.isEmpty) return;
-                    if (!context.mounted) return;
-                    await ref.read(taskListProvider.notifier).loadTasks(token);
-                  }
-                },
-                tooltip: context.l10n.tr('task.editTask'),
-              ),
-              IconButton(
-                icon: const Icon(
-                  Icons.delete_outline_rounded,
-                  color: Color(0xFFFF5252),
-                  size: 20,
+                  ),
                 ),
-                tooltip: 'Delete task',
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                padding: const EdgeInsets.all(10),
-                onPressed: () async {
-                  final confirm = await _showDeleteConfirmDialog(context);
-
-                  if (!context.mounted) return;
-
-                  if (confirm == true) {
-                    final token = await ref
-                        .read(loginProvider.notifier)
-                        .getValidToken();
-                    if (token == null || token.isEmpty) return;
-                    if (!context.mounted) return;
-                    _showLoadingDialog(context);
-
-                    // Fire deletion in background so UI is not blocked by network latency.
-                    final deleteFuture = ref
-                        .read(taskListProvider.notifier)
-                        .deleteTaskWithUuid(task.id ?? -1, task.uuid, token);
-
-                    // Immediately hide the modal so user can continue interacting.
-                    if (context.mounted) _hideLoadingDialog(context);
-
-                    // Give immediate feedback that deletion started.
-                    if (context.mounted) {
-                      _showStyledSnackBar(
-                        context,
-                        message: 'Deleting...',
-                        accent: const Color(0xFFDD8A2A),
-                        icon: Icons.delete_outline,
-                      );
-                    }
-
-                    // When the background delete completes, show final status.
-                    deleteFuture
-                        .then((deleted) {
-                          if (!context.mounted) return;
-                          if (deleted) {
-                            _showStyledSnackBar(
-                              context,
-                              message: context.l10n.tr(
-                                'task.deletedSuccessfully',
-                              ),
-                              accent: const Color(0xFFD64242),
-                              icon: Icons.delete_outline,
-                            );
-                          } else {
-                            _showStyledSnackBar(
-                              context,
-                              message: context.l10n.tr('task.markedDeletion'),
-                              accent: const Color(0xFFDD8A2A),
-                              icon: Icons.cloud_off_outlined,
-                            );
-                          }
-                        })
-                        .catchError((e) {
-                          if (!context.mounted) return;
-                          _showStyledSnackBar(
-                            context,
-                            message: context.l10n.tr(
-                              'task.errorDeleting',
-                              args: {'error': e.toString()},
-                            ),
-                            accent: const Color(0xFFD64242),
-                            icon: Icons.error_outline,
-                          );
-                        });
-                  }
-                },
-              ),
-            ],
+                if (task.description.trim().isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Text(
+                      task.description,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
   }
 }

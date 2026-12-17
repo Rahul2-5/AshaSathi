@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:frontend/constants/app_colors.dart';
@@ -19,6 +21,7 @@ import '../providers/family_provider.dart';
 import '../providers/login_provider.dart';
 import '../providers/patient_provider.dart';
 import '../providers/task_provider.dart';
+import 'retained_tab_view.dart';
 
 class MainNavigation extends ConsumerStatefulWidget {
   final int initialIndex;
@@ -35,7 +38,6 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
 
   int _currentIndex = 0;
   late final Set<int> _visitedTabs;
-  late final PageController _pageController;
   late final AnimationController _drawerContentController;
   late final Animation<double> _drawerFadeAnimation;
   late final Animation<Offset> _drawerSlideAnimation;
@@ -50,16 +52,39 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
   _FamilyMemberFilter _familyMemberFilter = _FamilyMemberFilter.all;
   _FamilySortBy _familySortBy = _FamilySortBy.newest;
 
-  Widget _lazyTab(int index, Widget Function() builder) {
-    if (!_visitedTabs.contains(index)) return const SizedBox.shrink();
-    return builder();
+  void _selectTab(int index) {
+    if (_currentIndex == index) return;
+    final alreadyVisited = _visitedTabs.contains(index);
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _currentIndex = index;
+      _visitedTabs.add(index);
+    });
+    if (index == 0 && alreadyVisited) unawaited(_refreshDashboardForTab());
+    if (index == 2) unawaited(_loadFamiliesWithValidToken());
+  }
+
+  Future<void> _refreshDashboardForTab() async {
+    try {
+      final token = await ref.read(loginProvider.notifier).getValidToken();
+      if (!mounted || _currentIndex != 0 || token == null || token.isEmpty) return;
+      await Future.wait([
+        ref.read(patientListProvider.notifier).loadPatients(token),
+        ref.read(taskListProvider.notifier).loadTasks(token),
+      ]);
+    } catch (_) {
+      // Navigation and cached records do not depend on a session refresh.
+    }
   }
 
   Future<void> _loadFamiliesWithValidToken() async {
-    final token = await ref.read(loginProvider.notifier).getValidToken();
-    if (token != null && token.isNotEmpty) {
-      // Initialize will check if online/offline and load accordingly
-      await ref.read(familyListProvider.notifier).initialize(token);
+    try {
+      final token = await ref.read(loginProvider.notifier).getValidToken();
+      if (mounted && _currentIndex == 2 && token != null && token.isNotEmpty) {
+        await ref.read(familyListProvider.notifier).initialize(token);
+      }
+    } catch (_) {
+      // Leave the selected tab visible even if session storage is unavailable.
     }
   }
 
@@ -69,7 +94,6 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
     _currentIndex = widget.initialIndex.clamp(0, 3);
     _visitedTabs = {_currentIndex};
     _familySearchController = TextEditingController();
-    _pageController = PageController(initialPage: _currentIndex);
     _drawerContentController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
@@ -109,7 +133,6 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
   void dispose() {
     _familySearchController.dispose();
     _themeRevealController.dispose();
-    _pageController.dispose();
     _drawerContentController.dispose();
     super.dispose();
   }
@@ -121,15 +144,6 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
     final l10n = context.l10n;
     const lightScaffoldBg = Color(0xFFF3F4F6);
     const darkScaffoldBg = Color(0xFF0F1419);
-
-    // Build tabs lazily: only tabs the user has visited are constructed, so
-    // startup pays for one page instead of four (and their shimmer tickers).
-    final pages = [
-      _lazyTab(0, () => const HomePage()),
-      _lazyTab(1, () => const AddPatientPageNew()),
-      _lazyTab(2, _buildFamilyTab),
-      _lazyTab(3, () => const PhcDashboardPage()),
-    ];
 
     final scaffold = GradientScaffold(
       extendBody: true,
@@ -198,7 +212,7 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
                         // Skip the circular reveal when the user has asked
                         // the system to reduce motion.
                         final reduceMotion =
-                            MediaQuery.of(context).disableAnimations;
+                            MediaQuery.disableAnimationsOf(context);
                         if (!reduceMotion) {
                           final box =
                               buttonContext.findRenderObject() as RenderBox?;
@@ -248,41 +262,16 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
 
       bottomNavigationBar: CustomBottomNavBar(
         currentIndex: _currentIndex,
-        onDestinationSelected: (index) async {
-          if (_currentIndex == index) return;
-          final token = await ref.read(loginProvider.notifier).getValidToken();
-          final patientNotifier = ref.read(patientListProvider.notifier);
-          final taskNotifier = ref.read(taskListProvider.notifier);
-
-          if (!mounted) return;
-          setState(() => _visitedTabs.add(index));
-          await _pageController.animateToPage(
-            index,
-            duration: const Duration(milliseconds: 300),
-            curve: Curves.easeOutCubic,
-          );
-
-          if (index == 0 && token != null) {
-            patientNotifier.loadPatients(token);
-            taskNotifier.loadTasks(token);
-          }
-
-          if (index == 2) {
-            await _loadFamiliesWithValidToken();
-          }
-        },
+        onDestinationSelected: _selectTab,
       ),
-      child: PageView(
-        controller: _pageController,
-        physics: const NeverScrollableScrollPhysics(),
-        onPageChanged: (index) {
-          if (!mounted) return;
-          setState(() {
-            _currentIndex = index;
-            _visitedTabs.add(index);
-          });
-        },
-        children: pages,
+      child: RetainedTabView(
+        index: _currentIndex,
+        builders: [
+          (_) => const HomePage(),
+          (_) => const AddPatientPageNew(),
+          (_) => _buildFamilyTab(),
+          (_) => const PhcDashboardPage(),
+        ],
       ),
     );
 
@@ -463,13 +452,7 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
                     ),
                     const SizedBox(height: 14),
                     ElevatedButton(
-                      onPressed: () {
-                        _pageController.animateToPage(
-                          1,
-                          duration: const Duration(milliseconds: 300),
-                          curve: Curves.easeOutCubic,
-                        );
-                      },
+                      onPressed: () => _selectTab(1),
                       child: Text(context.l10n.tr('family.goToAddPatient')),
                     ),
                     const SizedBox(height: 8),

@@ -4,7 +4,6 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:frontend/providers/login_provider.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 class SplashPage extends ConsumerStatefulWidget {
   const SplashPage({super.key});
@@ -221,8 +220,7 @@ class _SplashPageState extends ConsumerState<SplashPage>
                                 ),
                                 child: Text(
                                   'AsHa SaTHi',
-                                  style: GoogleFonts.outfit(
-                                    fontSize: 22,
+                                  style: TextStyle(fontFamily: 'Outfit', fontSize: 22,
                                     fontWeight: FontWeight.w800,
                                     letterSpacing: 1.5,
                                     color: isDark

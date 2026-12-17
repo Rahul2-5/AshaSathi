@@ -1,14 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 ThemeData buildLightTheme() {
   final scheme = ColorScheme.fromSeed(
     seedColor: const Color(0xFF14A7A0),
     brightness: Brightness.light,
   );
-  final baseTextTheme = GoogleFonts.outfitTextTheme(
-    ThemeData.light().textTheme,
-  );
+  final baseTextTheme = ThemeData.light().textTheme.apply(fontFamily: 'Outfit');
 
   return ThemeData(
     useMaterial3: true,
@@ -21,8 +18,7 @@ ThemeData buildLightTheme() {
       foregroundColor: const Color(0xFF1F252B),
       elevation: 0,
       centerTitle: true,
-      titleTextStyle: GoogleFonts.outfit(
-        fontSize: 18,
+      titleTextStyle: TextStyle(fontFamily: 'Outfit', fontSize: 18,
         fontWeight: FontWeight.w700,
         color: const Color(0xFF1F252B),
       ),
@@ -102,8 +98,7 @@ ThemeData buildLightTheme() {
       backgroundColor: Colors.white.withValues(alpha: 0.75),
       surfaceTintColor: Colors.transparent,
       labelTextStyle: WidgetStateProperty.resolveWith(
-        (states) => GoogleFonts.outfit(
-          fontSize: 12,
+        (states) => TextStyle(fontFamily: 'Outfit', fontSize: 12,
           fontWeight: states.contains(WidgetState.selected)
               ? FontWeight.w700
               : FontWeight.w600,
@@ -129,7 +124,7 @@ ThemeData buildDarkTheme() {
     seedColor: const Color(0xFF14A7A0),
     brightness: Brightness.dark,
   );
-  final baseTextTheme = GoogleFonts.outfitTextTheme(ThemeData.dark().textTheme);
+  final baseTextTheme = ThemeData.dark().textTheme.apply(fontFamily: 'Outfit');
 
   return ThemeData(
     useMaterial3: true,
@@ -141,8 +136,7 @@ ThemeData buildDarkTheme() {
       foregroundColor: const Color(0xFFEAF2F8),
       elevation: 0,
       centerTitle: true,
-      titleTextStyle: GoogleFonts.outfit(
-        fontSize: 18,
+      titleTextStyle: TextStyle(fontFamily: 'Outfit', fontSize: 18,
         fontWeight: FontWeight.w700,
         color: const Color(0xFFEAF2F8),
       ),
@@ -234,8 +228,7 @@ ThemeData buildDarkTheme() {
       backgroundColor: const Color(0xFF0B1120).withValues(alpha: 0.88),
       surfaceTintColor: Colors.transparent,
       labelTextStyle: WidgetStateProperty.resolveWith(
-        (states) => GoogleFonts.outfit(
-          fontSize: 12,
+        (states) => TextStyle(fontFamily: 'Outfit', fontSize: 12,
           fontWeight: states.contains(WidgetState.selected)
               ? FontWeight.w700
               : FontWeight.w600,

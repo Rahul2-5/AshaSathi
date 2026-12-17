@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:frontend/patient/patient_model.dart';
 import 'package:frontend/providers/login_provider.dart';
 import 'package:frontend/providers/patient_provider.dart';
@@ -111,8 +110,7 @@ class _MedicalVisionHistoryScreenState
                 Row(
                   children: [
                     Text(context.l10n.tr('vision.historyTitle'),
-                        style: GoogleFonts.outfit(
-                          fontSize: 22,
+                        style: TextStyle(fontFamily: 'Outfit', fontSize: 22,
                           fontWeight: FontWeight.w800,
                           color: isDark
                               ? const Color(0xFFE8EEF3)
@@ -243,8 +241,7 @@ class _MedicalVisionHistoryScreenState
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(assignee,
-                          style: GoogleFonts.outfit(
-                              fontSize: 15,
+                          style: TextStyle(fontFamily: 'Outfit', fontSize: 15,
                               fontWeight: FontWeight.w700,
                               color: isDark
                                   ? const Color(0xFFE8EEF3)
@@ -300,8 +297,7 @@ class _MedicalVisionHistoryScreenState
                 if ((doc.diagnosis ?? '').isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Text(doc.diagnosis!,
-                      style: GoogleFonts.outfit(
-                          fontWeight: FontWeight.w600,
+                      style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w600,
                           color: isDark
                               ? const Color(0xFFD5E1EB)
                               : const Color(0xFF1D232B))),
@@ -572,8 +568,7 @@ class _MedicalVisionHistoryScreenState
         const SizedBox(height: 12),
         Center(
           child: Text('No scans yet',
-              style: GoogleFonts.outfit(
-                  fontSize: 16,
+              style: TextStyle(fontFamily: 'Outfit', fontSize: 16,
                   fontWeight: FontWeight.w700,
                   color: isDark
                       ? const Color(0xFFC4D2DF)
@@ -704,8 +699,7 @@ class _DetailSheetState extends State<_DetailSheet> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text('Scan Detail',
-                        style: GoogleFonts.outfit(
-                            fontSize: 18,
+                        style: TextStyle(fontFamily: 'Outfit', fontSize: 18,
                             fontWeight: FontWeight.w800,
                             color: isDark
                                 ? const Color(0xFFE8EEF3)
@@ -937,8 +931,7 @@ class _DetailSheetState extends State<_DetailSheet> {
             color: isDark ? AppColors.accentCyan : AppColors.teal),
         const SizedBox(width: 6),
         Text(title,
-            style: GoogleFonts.outfit(
-                fontWeight: FontWeight.w700,
+            style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w700,
                 fontSize: 14,
                 color: isDark
                     ? const Color(0xFFE8EEF3)

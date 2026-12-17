@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:frontend/config/app_config.dart';
 import 'package:frontend/localization/app_localizations.dart';
@@ -392,8 +391,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(context.l10n.tr('vision.title'),
-                    style: GoogleFonts.outfit(
-                      fontSize: 22,
+                    style: TextStyle(fontFamily: 'Outfit', fontSize: 22,
                       fontWeight: FontWeight.w800,
                       color: isDark ? const Color(0xFFE8EEF3) : const Color(0xFF171A1F),
                     )),
@@ -443,8 +441,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                 const Icon(Icons.auto_awesome, size: 12, color: Colors.white),
                 const SizedBox(width: 4),
                 Text(context.l10n.tr('vision.aiAssisted'),
-                    style: GoogleFonts.outfit(
-                        fontSize: 11,
+                    style: TextStyle(fontFamily: 'Outfit', fontSize: 11,
                         fontWeight: FontWeight.w700,
                         color: Colors.white)),
               ],
@@ -569,8 +566,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                                   color: Colors.white, size: 20),
                               const SizedBox(width: 8),
                               Text(context.l10n.tr('vision.analyze'),
-                                  style: GoogleFonts.outfit(
-                                      fontWeight: FontWeight.w700,
+                                  style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w700,
                                       fontSize: 16,
                                       color: Colors.white)),
                             ],
@@ -654,8 +650,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                             strokeWidth: 2, color: Color(0xFF14B8A6))),
                     const SizedBox(width: 12),
                     Text('AI Processing',
-                        style: GoogleFonts.outfit(
-                            fontWeight: FontWeight.w700,
+                        style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w700,
                             color: isDark
                                 ? const Color(0xFFE8EEF3)
                                 : const Color(0xFF171A1F))),
@@ -863,8 +858,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                     color: Color(0xFF8B5CF6), size: 18),
                 const SizedBox(width: 8),
                 Text('ASHA Action Items',
-                    style: GoogleFonts.outfit(
-                        fontWeight: FontWeight.w700,
+                    style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w700,
                         color: isDark
                             ? const Color(0xFFE8EEF3)
                             : const Color(0xFF171A1F))),
@@ -937,8 +931,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text('AI Clinical Summary',
-                      style: GoogleFonts.outfit(
-                          fontWeight: FontWeight.w700,
+                      style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w700,
                           color: isDark
                               ? const Color(0xFFE8EEF3)
                               : const Color(0xFF171A1F))),
@@ -1088,8 +1081,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
             children: [
               Expanded(
                 child: Text(med.name,
-                    style: GoogleFonts.outfit(
-                        fontWeight: FontWeight.w700,
+                    style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w700,
                         fontSize: 15,
                         color: isDark
                             ? const Color(0xFFE8EEF3)
@@ -1284,8 +1276,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
                         color: Colors.white, size: 22),
                     const SizedBox(width: 10),
                     Text(context.l10n.tr('vision.confirmSave'),
-                        style: GoogleFonts.outfit(
-                            fontWeight: FontWeight.w800,
+                        style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w800,
                             fontSize: 17,
                             color: Colors.white)),
                   ],
@@ -1341,8 +1332,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen>
             color: isDark ? AppColors.accentCyan : AppColors.teal),
         const SizedBox(width: 8),
         Text(title,
-            style: GoogleFonts.outfit(
-                fontWeight: FontWeight.w700,
+            style: TextStyle(fontFamily: 'Outfit', fontWeight: FontWeight.w700,
                 fontSize: 16,
                 color: isDark
                     ? const Color(0xFFE8EEF3)

@@ -1,7 +1,6 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:frontend/providers/login_provider.dart';
 import 'package:frontend/localization/app_localizations.dart';
 
@@ -160,8 +159,7 @@ class _SignUpViewState extends ConsumerState<SignUpView>
                           Text(
                             'Create Your',
                             textAlign: TextAlign.left,
-                            style: GoogleFonts.outfit(
-                              fontSize: 38,
+                            style: TextStyle(fontFamily: 'Outfit', fontSize: 38,
                               fontWeight: FontWeight.w800,
                               height: 1.1,
                               color: _isDark
@@ -172,8 +170,7 @@ class _SignUpViewState extends ConsumerState<SignUpView>
                           Text(
                             'Asha Account',
                             textAlign: TextAlign.left,
-                            style: GoogleFonts.outfit(
-                              fontSize: 38,
+                            style: TextStyle(fontFamily: 'Outfit', fontSize: 38,
                               fontWeight: FontWeight.w800,
                               height: 1.1,
                               color: _accentCyan,
@@ -337,8 +334,7 @@ class _SignUpViewState extends ConsumerState<SignUpView>
                                 ),
                                 child: Text(
                                   'Sign In',
-                                  style: GoogleFonts.outfit(
-                                    color: _accentCyan,
+                                  style: TextStyle(fontFamily: 'Outfit', color: _accentCyan,
                                     fontSize: 15,
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -385,8 +381,7 @@ class _SignUpViewState extends ConsumerState<SignUpView>
             const SizedBox(width: 6),
             Text(
               'Asha',
-              style: GoogleFonts.outfit(
-                color: _accentCyan,
+              style: TextStyle(fontFamily: 'Outfit', color: _accentCyan,
                 fontSize: 18,
                 fontWeight: FontWeight.w800,
               ),
@@ -403,8 +398,7 @@ class _SignUpViewState extends ConsumerState<SignUpView>
           },
           child: Text(
             'Log In',
-            style: GoogleFonts.outfit(
-              color: _accentCyan,
+            style: TextStyle(fontFamily: 'Outfit', color: _accentCyan,
               fontSize: 14,
               fontWeight: FontWeight.w700,
             ),

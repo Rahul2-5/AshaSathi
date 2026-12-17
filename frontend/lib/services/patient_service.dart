@@ -228,9 +228,7 @@ class PatientService {
     try {
       final docsDir = await getApplicationDocumentsDirectory();
       final cacheDir = Directory(p.join(docsDir.path, 'patient_photo_cache'));
-      if (!cacheDir.existsSync()) {
-        cacheDir.createSync(recursive: true);
-      }
+      await cacheDir.create(recursive: true);
 
       final uri = Uri.parse(remoteUrl);
       String extension = p.extension(uri.path);
@@ -248,7 +246,7 @@ class PatientService {
       final localPath = p.join(cacheDir.path, 'patient_$safeId$extension');
       final localFile = File(localPath);
 
-      if (!localFile.existsSync()) {
+      if (!await localFile.exists()) {
         final photoRes = await http.get(
           uri,
           headers: {'Authorization': 'Bearer $token'},

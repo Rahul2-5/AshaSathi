@@ -2,7 +2,6 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:frontend/localization/app_localizations.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 import '../utils/app_validator.dart';
 import '../widgets/common/common_widgets.dart';
@@ -146,8 +145,7 @@ class _LoginViewState extends ConsumerState<LoginView>
                           Text(
                             'Welcome Back',
                             textAlign: TextAlign.center,
-                            style: GoogleFonts.outfit(
-                              fontSize: 30,
+                            style: TextStyle(fontFamily: 'Outfit', fontSize: 30,
                               fontWeight: FontWeight.w800,
                               height: 1.15,
                               color: _isDark
@@ -292,8 +290,7 @@ class _LoginViewState extends ConsumerState<LoginView>
                                 ),
                                 child: Text(
                                   l10n.tr('auth.createAccount'),
-                                  style: GoogleFonts.outfit(
-                                    color: _accentCyan,
+                                  style: TextStyle(fontFamily: 'Outfit', color: _accentCyan,
                                     fontSize: 15,
                                     fontWeight: FontWeight.w700,
                                   ),
