@@ -5,6 +5,7 @@ import 'package:frontend/localization/app_localizations.dart';
 import 'package:frontend/providers/login_provider.dart';
 import 'package:frontend/providers/task_provider.dart';
 import 'package:frontend/task/add_task_page.dart';
+import 'package:frontend/widgets/centered_button_label.dart';
 
 import 'task_card.dart';
 
@@ -94,18 +95,19 @@ class _TaskWorkspaceState extends ConsumerState<TaskWorkspaceSliver> {
                           vertical: 8,
                         ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.add_rounded, size: 19),
-                          const SizedBox(width: 5),
-                          Flexible(child: Text(l10n.tr('task.addShort'))),
-                        ],
+                      child: CenteredButtonLabel(
+                        label: l10n.tr('task.addShort'),
+                        leading: const Icon(Icons.add_rounded, size: 19),
+                        spacing: 5,
                       ),
                     ),
                   ),
                 ],
               ),
+              if (all.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                _TaskProgress(done: done, total: all.length),
+              ],
               if (all.isNotEmpty || _queue != _Queue.all)
                 Padding(
                   padding: const EdgeInsets.only(top: 8, bottom: 6),
@@ -118,6 +120,7 @@ class _TaskWorkspaceState extends ConsumerState<TaskWorkspaceSliver> {
                           key: ValueKey('filter-${queue.name}'),
                           label: Text(
                             '${l10n.tr(labels[queue]!)} · ${counts[queue]}',
+                            textAlign: TextAlign.center,
                           ),
                           selected: _queue == queue,
                           onSelected: (_) => setState(() => _queue = queue),
@@ -162,6 +165,56 @@ class _TaskWorkspaceState extends ConsumerState<TaskWorkspaceSliver> {
         ),
         TaskListSliver(tasks: displayed),
       ],
+    );
+  }
+}
+
+class _TaskProgress extends StatelessWidget {
+  const _TaskProgress({required this.done, required this.total});
+
+  final int done;
+  final int total;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    final progress = done / total;
+    final label = context.l10n.tr(
+      'task.progress',
+      args: {'done': '$done', 'total': '$total'},
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: AppColors.textSecondary(context),
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 7),
+          ExcludeSemantics(
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: progress, end: progress),
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 180),
+              curve: Curves.easeOut,
+              builder: (_, value, _) => LinearProgressIndicator(
+                value: value,
+                minHeight: 5,
+                borderRadius: BorderRadius.circular(10),
+                backgroundColor: accent.withValues(alpha: .14),
+                color: accent,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

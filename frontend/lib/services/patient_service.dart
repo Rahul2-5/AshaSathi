@@ -38,7 +38,8 @@ class PatientService {
         .where(
           (patient) =>
               patient.serverId == null ||
-              patient.syncStatus == SyncStatusOffline.pending,
+              patient.syncStatus == SyncStatusOffline.pending ||
+              patient.syncStatus == SyncStatusOffline.conflict,
         )
         .toList();
     debugPrint("Loaded ${localOnlyPatients.length} local-only patients");
@@ -125,15 +126,23 @@ class PatientService {
       }
       debugPrint("Loaded ${onlineModels.length} patients from backend");
 
-      // Build UUID lookup from pending local patients so we can preserve
-      // extended fields (caste, pregnancy, diseases) that the server may not
-      // have stored yet (e.g. old server or sync payload gap).
-      final localOnlyByUuid = <String, Patient>{
-        for (final p in localOnlyModels) p.uuid: p,
+      final deleted = await _offlineDao.getDeleted();
+      final deletedIds = deleted
+          .map((p) => p.serverId)
+          .whereType<int>()
+          .toSet();
+      final deletedUuids = deleted.map((p) => p.uuid).toSet();
+      final localById = {
+        for (final p in localOnlyModels)
+          if (p.id != null) p.id!: p,
       };
-
+      final localByUuid = {for (final p in localOnlyModels) p.uuid: p};
+      final merged = <String, Patient>{};
       for (final patient in onlineModels) {
-        final local = localOnlyByUuid[patient.uuid];
+        if (deletedIds.contains(patient.id) ||
+            deletedUuids.contains(patient.uuid)) {
+          continue;
+        }
         await _offlineDao.upsertSynced(
           PatientOfflineEntity(
             serverId: patient.id,
@@ -146,57 +155,32 @@ class PatientService {
             description: patient.description,
             phoneNumber: patient.phoneNumber,
             photoPath: patient.photoPath,
-            // Prefer server value when non-empty; fall back to local pending.
-            caste: patient.caste.isNotEmpty
-                ? patient.caste
-                : (local?.caste ?? ''),
-            isPregnant: patient.isPregnant || (local?.isPregnant ?? false),
-            monthsOfPregnancy:
-                patient.monthsOfPregnancy ?? local?.monthsOfPregnancy,
-            expectedDeliveryDate: patient.expectedDeliveryDate.isNotEmpty
-                ? patient.expectedDeliveryDate
-                : (local?.expectedDeliveryDate ?? ''),
-            declinedHealthInfo:
-                patient.declinedHealthInfo ||
-                (local?.declinedHealthInfo ?? false),
-            diseases: patient.diseases.isNotEmpty
-                ? patient.diseases
-                : (local?.diseases ?? {}),
+            caste: patient.caste,
+            isPregnant: patient.isPregnant,
+            monthsOfPregnancy: patient.monthsOfPregnancy,
+            expectedDeliveryDate: patient.expectedDeliveryDate,
+            declinedHealthInfo: patient.declinedHealthInfo,
+            diseases: patient.diseases,
+            baseHash: patientSyncFingerprint(
+              name: patient.name,
+              gender: patient.gender,
+              age: patient.age,
+              dateOfBirth: patient.dateOfBirth,
+              address: patient.address,
+              phoneNumber: patient.phoneNumber,
+              description: patient.description,
+            ),
           ),
         );
+        final visible =
+            localById[patient.id] ?? localByUuid[patient.uuid] ?? patient;
+        merged[visible.uuid] = visible;
       }
-
-      // ===============================
-      // ✅ 4. MERGE: Backend patients + any remaining unsynced local
-      // ===============================
-      // ✅ DEDUP: Remove duplicate patients by UUID from backend response
-      final deduplicatedOnline = <String, Patient>{};
-      for (final patient in onlineModels) {
-        if (!deduplicatedOnline.containsKey(patient.uuid)) {
-          deduplicatedOnline[patient.uuid] = patient;
-        } else {
-          debugPrint(
-            'Skipped duplicate patient UUID ${patient.uuid}: ${patient.name}',
-          );
-        }
+      // Also keep records that have not reached the server at all.
+      for (final local in localOnlyModels) {
+        merged.putIfAbsent(local.uuid, () => local);
       }
-      final uniqueOnlineModels = deduplicatedOnline.values.toList();
-
-      final merged = <Patient>[...uniqueOnlineModels];
-      final onlineUuids = uniqueOnlineModels.map((p) => p.uuid).toSet();
-
-      // Add pending local patients that aren't already in the backend list
-      for (final localPatient in localOnlyModels) {
-        if (!onlineUuids.contains(localPatient.uuid)) {
-          merged.insert(0, localPatient);
-        }
-      }
-
-      debugPrint(
-        "Merged: ${uniqueOnlineModels.length} backend + ${localOnlyModels.where((p) => !onlineUuids.contains(p.uuid)).length} local-only patients",
-      );
-
-      return merged;
+      return merged.values.toList();
     } catch (e) {
       debugPrint("Error fetching from backend: $e");
       return localOnlyModels;
@@ -599,9 +583,8 @@ class PatientService {
     final patients = (data['patients'] as List<dynamic>? ?? const [])
         .whereType<Map>()
         .map(
-          (patient) => FamilyMemberRecord.fromJson(
-            Map<String, dynamic>.from(patient),
-          ),
+          (patient) =>
+              FamilyMemberRecord.fromJson(Map<String, dynamic>.from(patient)),
         )
         .toList(growable: false);
     final localId = (data['localId'] as num?)?.toInt() ?? 0;

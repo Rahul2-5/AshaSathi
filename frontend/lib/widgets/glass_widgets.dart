@@ -1,5 +1,6 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'centered_button_label.dart';
 import 'package:flutter/services.dart';
 import 'package:frontend/constants/app_colors.dart';
 import 'package:frontend/localization/app_localizations.dart';
@@ -646,19 +647,16 @@ class GlassButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = gradientColors ?? [AppColors.teal, AppColors.accentCyan];
+    final colors = gradientColors ?? AppColors.primaryActionGradient;
     final radius = borderRadius ?? BorderRadius.circular(18);
     final isDisabled = onPressed == null || isLoading;
-    final labelHeight = MediaQuery.textScalerOf(context).scale(17) * 2 + 12;
-    final buttonHeight = labelHeight > height ? labelHeight : height;
-
     return Semantics(
       button: true,
       enabled: !isDisabled,
       label: label,
       child: Container(
         width: width,
-        height: buttonHeight,
+        constraints: BoxConstraints(minHeight: height),
         decoration: BoxDecoration(
           borderRadius: radius,
           gradient: LinearGradient(
@@ -693,60 +691,61 @@ class GlassButton extends StatelessWidget {
               splashColor: Colors.white.withValues(alpha: 0.18),
               highlightColor: Colors.white.withValues(alpha: 0.10),
               child: Stack(
+                alignment: Alignment.center,
                 children: [
                   // Shine overlay
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: Container(
-                      height: buttonHeight / 2,
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.white.withValues(alpha: 0.20),
-                            Colors.transparent,
-                          ],
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.center,
+                            colors: [
+                              Colors.white.withValues(alpha: 0.08),
+                              Colors.transparent,
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
-                  // Content
-                  Center(
-                    child: isLoading
-                        ? const SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(
-                              color: AppColors.white,
-                              strokeWidth: 2.5,
-                            ),
-                          )
-                        : Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (icon != null) ...[
-                                Icon(icon, color: AppColors.white, size: 20),
-                                const SizedBox(width: 8),
-                              ],
-                              Flexible(
-                                child: Text(
-                                  label,
-                                  textAlign: TextAlign.center,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 17,
-                                    color: AppColors.white,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 0.3,
-                                  ),
+                  // The label sets the height when it wraps or is scaled.
+                  ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: height),
+                    child: Center(
+                      heightFactor: 1,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        child: isLoading
+                            ? const SizedBox.square(
+                                dimension: 24,
+                                child: CircularProgressIndicator(
+                                  color: AppColors.white,
+                                  strokeWidth: 2.5,
+                                ),
+                              )
+                            : CenteredButtonLabel(
+                                label: label,
+                                leading: icon == null
+                                    ? null
+                                    : Icon(
+                                        icon,
+                                        color: AppColors.white,
+                                        size: 20,
+                                      ),
+                                style: const TextStyle(
+                                  fontSize: 17,
+                                  color: AppColors.white,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.3,
                                 ),
                               ),
-                            ],
-                          ),
+                      ),
+                    ),
                   ),
                 ],
               ),

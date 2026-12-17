@@ -10,6 +10,7 @@ import '../providers/login_provider.dart';
 import '../providers/patient_provider.dart';
 import 'patient_detail_page.dart';
 import 'patient_model.dart';
+import 'record_components.dart';
 
 class PatientsListPage extends ConsumerStatefulWidget {
   const PatientsListPage({super.key});
@@ -20,6 +21,7 @@ class PatientsListPage extends ConsumerStatefulWidget {
 
 class _PatientsListPageState extends ConsumerState<PatientsListPage> {
   final _search = TextEditingController();
+  final _scroll = ScrollController();
   Timer? _debounce;
   bool _checkingSession = true;
   bool _sessionFailed = false;
@@ -36,6 +38,7 @@ class _PatientsListPageState extends ConsumerState<PatientsListPage> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _scroll.dispose();
     _search.dispose();
     super.dispose();
   }
@@ -65,6 +68,7 @@ class _PatientsListPageState extends ConsumerState<PatientsListPage> {
 
   void _onSearchChanged(String value) {
     _debounce?.cancel();
+    if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
     if (value.isEmpty) {
       ref.read(patientSearchProvider.notifier).clearSearch();
       return;
@@ -157,70 +161,82 @@ class _PatientsListPageState extends ConsumerState<PatientsListPage> {
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final inset = constraints.maxWidth < 360 ? 12.0 : 18.0;
+                  final searchBar = ColoredBox(
+                    color: background,
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(inset, 6, inset, 8),
+                      child: TextField(
+                        controller: _search,
+                        onChanged: _onSearchChanged,
+                        textInputAction: TextInputAction.search,
+                        onSubmitted: (query) {
+                          _debounce?.cancel();
+                          ref
+                              .read(patientSearchProvider.notifier)
+                              .updateSearch(query);
+                          FocusScope.of(context).unfocus();
+                        },
+                        enableSuggestions: false,
+                        autocorrect: false,
+                        decoration: InputDecoration(
+                          hintText: l10n.tr('patients.searchHint'),
+                          hintMaxLines: 1,
+                          prefixIcon: Icon(
+                            Icons.search_rounded,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                          filled: true,
+                          fillColor: AppColors.surface(context),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(16),
+                            borderSide: BorderSide(
+                              color: AppColors.border(context),
+                            ),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(16),
+                            borderSide: BorderSide(
+                              color: Theme.of(context).colorScheme.primary,
+                              width: 2,
+                            ),
+                          ),
+                          suffixIconConstraints: const BoxConstraints(),
+                          suffixIcon: ValueListenableBuilder(
+                            valueListenable: _search,
+                            builder: (_, value, _) => value.text.isEmpty
+                                ? const SizedBox.shrink()
+                                : IconButton(
+                                    tooltip: l10n.tr('common.clear'),
+                                    icon: const Icon(Icons.close_rounded),
+                                    onPressed: _clearSearch,
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
                   return RefreshIndicator.adaptive(
                     onRefresh: _refreshPatients,
                     child: CustomScrollView(
+                      controller: _scroll,
                       keyboardDismissBehavior:
                           ScrollViewKeyboardDismissBehavior.onDrag,
                       physics: const AlwaysScrollableScrollPhysics(),
                       slivers: [
-                        // One scroll surface keeps every control reachable with
-                        // a keyboard open, in landscape, or at large font sizes.
+                        // Retain search on long lists. On a short screen let it
+                        // scroll away so the keyboard never traps the results.
+                        if (MediaQuery.sizeOf(context).height >= 640 &&
+                            MediaQuery.textScalerOf(context).scale(16) <= 24)
+                          PinnedHeaderSliver(child: searchBar)
+                        else
+                          SliverToBoxAdapter(child: searchBar),
                         SliverPadding(
-                          padding: EdgeInsets.fromLTRB(inset, 6, inset, 6),
+                          padding: EdgeInsets.fromLTRB(inset, 0, inset, 4),
                           sliver: SliverToBoxAdapter(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                TextField(
-                                  controller: _search,
-                                  onChanged: _onSearchChanged,
-                                  textInputAction: TextInputAction.search,
-                                  onSubmitted: (_) =>
-                                      FocusScope.of(context).unfocus(),
-                                  enableSuggestions: false,
-                                  autocorrect: false,
-                                  decoration: InputDecoration(
-                                    hintText: l10n.tr('patients.searchHint'),
-                                    hintMaxLines: 1,
-                                    prefixIcon: const Icon(
-                                      Icons.search_rounded,
-                                    ),
-                                    filled: true,
-                                    fillColor: AppColors.surface(context),
-                                    enabledBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(16),
-                                      borderSide: BorderSide(
-                                        color: AppColors.border(context),
-                                      ),
-                                    ),
-                                    focusedBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(16),
-                                      borderSide: BorderSide(
-                                        color: Theme.of(
-                                          context,
-                                        ).colorScheme.primary,
-                                        width: 2,
-                                      ),
-                                    ),
-                                    suffixIcon: ValueListenableBuilder(
-                                      valueListenable: _search,
-                                      builder: (_, value, _) =>
-                                          value.text.isEmpty
-                                          ? const SizedBox.shrink()
-                                          : IconButton(
-                                              tooltip: l10n.tr('common.clear'),
-                                              icon: const Icon(
-                                                Icons.close_rounded,
-                                              ),
-                                              onPressed: _clearSearch,
-                                            ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
                                 _DirectoryFilters(filter: filter),
-                                const SizedBox(height: 8),
                                 if (busy)
                                   const LinearProgressIndicator(minHeight: 2),
                                 if (failed)
@@ -342,11 +358,20 @@ class _DirectoryFilters extends ConsumerWidget {
           gender: true,
         ),
         FilterChip(
+          avatar: byAge
+              ? null
+              : Icon(
+                  Icons.date_range_rounded,
+                  size: 17,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+          labelStyle: const TextStyle(fontWeight: FontWeight.w600),
           label: Text(context.l10n.tr('patients.age18to35')),
           selected: byAge,
           onSelected: (selected) =>
               update.updateAgeRange(selected ? '18-35' : null),
           shape: const StadiumBorder(),
+          selectedColor: Theme.of(context).colorScheme.secondaryContainer,
           backgroundColor: AppColors.surface(context),
           side: BorderSide(
             color: byAge
@@ -486,11 +511,8 @@ class _PatientRow extends StatelessWidget {
       args: {'age': patient.age.toString()},
     );
     final gender = l10n.tr(_genderLabels[normalizeGender(patient.gender)]!);
-    final conditions = patient.activeDiseaseLabels;
-    final details = [
-      if (patient.phoneNumber.trim().isNotEmpty) patient.phoneNumber.trim(),
-      if (conditions.isNotEmpty) conditions.take(2).join(', '),
-    ];
+    final conditions = recordConditions(context, patient);
+    final phone = patient.phoneNumber.trim();
     final radius = BorderRadius.circular(18);
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
@@ -503,57 +525,93 @@ class _PatientRow extends StatelessWidget {
         child: InkWell(
           borderRadius: radius,
           onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 15, horizontal: 14),
-            child: Row(
-              children: [
-                PatientAvatar(patient: patient),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+          child: Semantics(
+            button: true,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
                     children: [
-                      Text(
-                        patient.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textPrimary(context),
+                      PatientAvatar(patient: patient),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              patient.name,
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                                height: 1.2,
+                                color: AppColors.textPrimary(context),
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '$age  ·  $gender',
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 3),
-                      Text(
-                        [
-                          age,
-                          gender,
-                          if (patient.id != null) '#${patient.id}',
-                        ].join('  ·  '),
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                      if (details.isNotEmpty) ...[
-                        const SizedBox(height: 3),
-                        Text(
-                          details.join('  ·  '),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
+                      const SizedBox(width: 6),
+                      Icon(Icons.chevron_right_rounded, color: scheme.primary),
                     ],
                   ),
-                ),
-                const SizedBox(width: 6),
-                Icon(Icons.chevron_right_rounded, color: scheme.primary),
-              ],
+                  if (phone.isNotEmpty || patient.id != null) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.spaceBetween,
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (phone.isNotEmpty)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.phone_outlined,
+                                size: 16,
+                                color: scheme.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  phone,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w500,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        if (patient.id != null)
+                          Text(
+                            '#${patient.id}',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: scheme.primary,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                  if (conditions.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    ConditionLabels(labels: conditions, limit: 2),
+                  ],
+                ],
+              ),
             ),
           ),
         ),

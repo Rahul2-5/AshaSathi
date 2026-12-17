@@ -1,5 +1,6 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:frontend/widgets/centered_button_label.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:frontend/localization/app_localizations.dart';
 
@@ -21,6 +22,7 @@ class _LoginViewState extends ConsumerState<LoginView>
   static const Color _accentCyan = Color(0xFF2ED1B0);
 
   bool get _isDark => Theme.of(context).brightness == Brightness.dark;
+  Color get _actionInk => _isDark ? _accentCyan : const Color(0xFF00665F);
 
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
@@ -223,6 +225,7 @@ class _LoginViewState extends ConsumerState<LoginView>
                           const SizedBox(height: 24),
                           // Divider
                           Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Expanded(
                                 child: Divider(
@@ -232,20 +235,25 @@ class _LoginViewState extends ConsumerState<LoginView>
                                   thickness: 1,
                                 ),
                               ),
-                              Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 12),
-                                child: Text(
-                                  l10n
-                                      .tr('auth.orContinueWith')
-                                      .toUpperCase(),
-                                  style: TextStyle(
-                                    color: _isDark
-                                        ? const Color(0xFF8F9CAA)
-                                        : const Color(0xFF6D7780),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 0.6,
+                              Flexible(
+                                flex: 8,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                  child: Text(
+                                    l10n
+                                        .tr('auth.orContinueWith')
+                                        .toUpperCase(),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: _isDark
+                                          ? const Color(0xFF8F9CAA)
+                                          : const Color(0xFF6D7780),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.6,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -262,11 +270,14 @@ class _LoginViewState extends ConsumerState<LoginView>
                           const SizedBox(height: 16),
                           _buildGoogleButton(l10n),
                           const SizedBox(height: 36),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 4,
                             children: [
                               Text(
                                 l10n.tr('auth.dontHaveAccount'),
+                                textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: 15,
                                   color: _isDark
@@ -274,7 +285,6 @@ class _LoginViewState extends ConsumerState<LoginView>
                                       : const Color(0xFF5B6670),
                                 ),
                               ),
-                              const SizedBox(width: 4),
                               TextButton(
                                 onPressed: () => Navigator.push(
                                   context,
@@ -283,14 +293,20 @@ class _LoginViewState extends ConsumerState<LoginView>
                                   ),
                                 ),
                                 style: TextButton.styleFrom(
-                                  foregroundColor: _accentCyan,
-                                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                                  foregroundColor: _actionInk,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
                                   minimumSize: const Size(48, 44),
-                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
                                 ),
                                 child: Text(
                                   l10n.tr('auth.createAccount'),
-                                  style: TextStyle(fontFamily: 'Outfit', color: _accentCyan,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontFamily: 'Outfit',
+                                    color: _actionInk,
                                     fontSize: 15,
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -503,23 +519,21 @@ class _LoginViewState extends ConsumerState<LoginView>
                   height: 20,
                   child: CircularProgressIndicator(strokeWidth: 2.2),
                 )
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Image.asset('assets/images/google.png',
-                        width: 22, height: 22),
-                    const SizedBox(width: 10),
-                    Text(
-                      l10n.tr('auth.google'),
-                      style: TextStyle(
-                        color: _isDark
-                            ? const Color(0xFFE6EDF3)
-                            : const Color(0xFF1F252B),
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
+              : CenteredButtonLabel(
+                  label: l10n.tr('auth.google'),
+                  leading: Image.asset(
+                    'assets/images/google.png',
+                    width: 22,
+                    height: 22,
+                  ),
+                  spacing: 10,
+                  style: TextStyle(
+                    color: _isDark
+                        ? const Color(0xFFE6EDF3)
+                        : const Color(0xFF1F252B),
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
         ),
       ),

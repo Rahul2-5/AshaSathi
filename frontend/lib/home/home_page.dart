@@ -23,6 +23,7 @@ import '../providers/login_provider.dart';
 import '../providers/patient_provider.dart';
 import '../providers/task_provider.dart';
 import '../providers/family_provider.dart';
+import 'widgets/dashboard_sync_card.dart';
 import 'widgets/task_workspace.dart';
 import '../patient/patient_detail_page.dart';
 import '../patient/patient_model.dart';
@@ -40,7 +41,6 @@ class _HomePageState extends ConsumerState<HomePage> {
   late final TaskSyncService _taskSyncService;
   late final ConnectivityService _connectivityService;
   late final StreamSubscription _connectivitySub;
-  Timer? _syncDebounceTimer;
   bool _isOnline = false;
   String _welcomeName = 'Asha Worker';
 
@@ -55,14 +55,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     _patientSyncService.refreshSyncStatus();
     _loadWelcomeName();
 
-    // Auto-sync when network comes back (setup listener only)
+    // The authenticated sync controller owns retry; Home only observes connectivity.
     _connectivitySub = Connectivity().onConnectivityChanged.listen((_) {
-      _syncDebounceTimer?.cancel();
-      _syncDebounceTimer = Timer(const Duration(milliseconds: 500), () async {
-        await _refreshConnectivityStatus();
-        if (!mounted) return;
-        await ref.read(dashboardBootstrapProvider.notifier).syncAllIfPossible();
-      });
+      unawaited(_refreshConnectivityStatus());
     });
 
     // Load data with valid token after frame build
@@ -111,7 +106,6 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   void dispose() {
-    _syncDebounceTimer?.cancel();
     _connectivitySub.cancel();
     super.dispose();
   }
@@ -526,404 +520,59 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Widget _syncStatusCard() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
     return ValueListenableBuilder<PatientSyncStatusSnapshot>(
       valueListenable: PatientSyncService.syncStatus,
-      builder: (context, snapshot, _) {
-        final queueCount = snapshot.totalQueueCount;
-        final hasConflicts = snapshot.conflictCount > 0;
-        final hasRetryableItems =
-            queueCount > 0 || snapshot.retryQueueCount > 0;
-        final isSynced =
-            queueCount == 0 &&
-            snapshot.retryQueueCount == 0 &&
-            snapshot.conflictCount == 0 &&
-            !snapshot.isSyncing;
+      builder: (context, snapshot, _) => DashboardSyncCard(
+        snapshot: snapshot,
+        online: _isOnline,
+        onRetry: () =>
+            ref.read(dashboardBootstrapProvider.notifier).syncAllIfPossible(),
+        onReview: _openSyncConflicts,
+        onReset: _confirmSyncReset,
+      ),
+    );
+  }
 
-        return GlassContainer(
-          width: double.infinity,
-          padding: const EdgeInsets.all(16),
-          borderRadius: BorderRadius.circular(16),
-          blur: 18,
-          gradient: LinearGradient(
-            colors: isDark
-                ? [
-                    Colors.white.withValues(alpha: 0.06),
-                    Colors.white.withValues(alpha: 0.03),
-                  ]
-                : [
-                    Colors.white.withValues(alpha: 0.55),
-                    Colors.white.withValues(alpha: 0.35),
-                  ],
+  Future<void> _openSyncConflicts() async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(builder: (_) => const PatientSyncConflictsPage()),
+    );
+    if (!mounted) return;
+    await _patientSyncService.refreshSyncStatus();
+    final token = await ref.read(loginProvider.notifier).getValidToken();
+    if (!mounted || token == null) return;
+    await ref.read(patientListProvider.notifier).loadPatients(token);
+  }
+
+  Future<void> _confirmSyncReset() async {
+    final didConfirm = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Clear all sync data?'),
+        content: const Text(
+          'This will delete all offline queue items, conflicts, and sync history. This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(dialogContext.l10n.tr('common.cancel')),
           ),
-          border: Border.all(
-            color: isSynced
-                ? const Color(0xFF14B8A6).withValues(alpha: 0.3)
-                : hasConflicts
-                ? const Color(0xFFE67E22).withValues(alpha: 0.3)
-                : (isDark
-                      ? Colors.white.withValues(alpha: 0.1)
-                      : Colors.white.withValues(alpha: 0.5)),
-            width: 1.5,
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: TextButton.styleFrom(foregroundColor: AppColors.danger),
+            child: Text(dialogContext.l10n.tr('common.clear')),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Header row with title and status indicator
-              Row(
-                children: [
-                  if (snapshot.isSyncing && !MediaQuery.disableAnimationsOf(context))
-                    const _SpinningSyncIcon(color: Color(0xFF0EA5E9), size: 20)
-                  else
-                    Icon(
-                      isSynced ? Icons.check_circle : Icons.sync_alt,
-                      color: isSynced
-                          ? const Color(0xFF14B8A6)
-                          : hasConflicts
-                          ? const Color(0xFFE67E22)
-                          : AppColors.textSecondary(context),
-                      size: 20,
-                    ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          snapshot.isSyncing
-                              ? 'Syncing in progress...'
-                              : isSynced
-                              ? 'All synced!'
-                              : hasConflicts
-                              ? 'Conflicts detected'
-                              : 'Ready to sync',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 15,
-                            letterSpacing: -0.3,
-                            color: AppColors.textPrimary(context),
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          snapshot.isSyncing
-                              ? 'Uploading changes...'
-                              : isSynced
-                              ? 'No pending changes'
-                              : '$queueCount pending • ${snapshot.retryQueueCount} failed',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                            color: AppColors.textSecondary(context),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (hasRetryableItems || hasConflicts)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: hasConflicts
-                            ? const Color(0xFFE67E22).withValues(alpha: 0.15)
-                            : const Color(0xFFEAB308).withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            hasConflicts
-                                ? Icons.warning_amber_rounded
-                                : Icons.bolt_rounded,
-                            size: 12,
-                            color: hasConflicts
-                                ? const Color(0xFFE67E22)
-                                : const Color(0xFFEAB308),
-                          ),
-                          const SizedBox(width: 3),
-                          Text(
-                            hasConflicts ? 'Needs action' : 'Retry needed',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: hasConflicts
-                                  ? const Color(0xFFE67E22)
-                                  : const Color(0xFFEAB308),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-
-              // Status legend if not synced
-              if (!isSynced) ...[
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _statBadge(
-                        icon: Icons.hourglass_empty_rounded,
-                        label: 'Pending',
-                        value: queueCount,
-                        color: const Color(0xFF0EA5E9),
-                        isDark: isDark,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _statBadge(
-                        icon: Icons.error_outline_rounded,
-                        label: 'Failed',
-                        value: snapshot.retryQueueCount,
-                        color: const Color(0xFFEF4444),
-                        isDark: isDark,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _statBadge(
-                        icon: Icons.merge_type_rounded,
-                        label: 'Conflicts',
-                        value: snapshot.conflictCount,
-                        color: const Color(0xFFE67E22),
-                        isDark: isDark,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-
-              // Error message if present
-              if ((snapshot.lastError ?? '').trim().isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xFF3E1F1F)
-                        : const Color(0xFFFEE2E2),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: const Color(0xFFDC2626).withValues(alpha: 0.3),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.error_outline,
-                        color: Color(0xFFDC2626),
-                        size: 16,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          snapshot.lastError!,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: Color(0xFFDC2626),
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-
-              // Action buttons
-              if (hasRetryableItems || hasConflicts) ...[
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    if (hasRetryableItems)
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                            backgroundColor: const Color(0xFF0EA5E9),
-                            foregroundColor: Colors.white,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
-                          onPressed: snapshot.isSyncing
-                              ? null
-                              : () async {
-                                  final token = await ref
-                                      .read(loginProvider.notifier)
-                                      .getValidToken();
-                                  if (token == null) return;
-                                  await _patientSyncService.refreshSyncStatus();
-                                  final synced = await _patientSyncService.sync(
-                                    token,
-                                  );
-                                  if (!mounted) return;
-                                  if (synced) {
-                                    ref
-                                        .read(patientListProvider.notifier)
-                                        .loadPatients(token);
-                                  }
-                                },
-                          icon: snapshot.isSyncing
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    valueColor: AlwaysStoppedAnimation<Color>(
-                                      Colors.white,
-                                    ),
-                                  ),
-                                )
-                              : const Icon(Icons.refresh, size: 16),
-                          label: Text(
-                            snapshot.isSyncing ? 'Syncing...' : 'Retry Now',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                      ),
-                    if (hasRetryableItems && hasConflicts)
-                      const SizedBox(width: 8),
-                    if (hasConflicts)
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                            backgroundColor: const Color(0xFFE67E22),
-                            foregroundColor: Colors.white,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
-                          onPressed: () async {
-                            // ignore: use_build_context_synchronously
-                            await Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    const PatientSyncConflictsPage(),
-                              ),
-                            );
-                            if (!mounted) return;
-                            final token = await ref
-                                .read(loginProvider.notifier)
-                                .getValidToken();
-                            if (token != null) {
-                              ref
-                                  .read(patientListProvider.notifier)
-                                  .loadPatients(token);
-                            }
-                            await _patientSyncService.refreshSyncStatus();
-                          },
-                          icon: const Icon(Icons.merge_type, size: 16),
-                          label: const Text(
-                            'Resolve',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                      ),
-                    const SizedBox(width: 8),
-                    PopupMenuButton<String>(
-                      icon: Icon(
-                        Icons.more_vert,
-                        color: AppColors.textSecondary(context),
-                      ),
-                      itemBuilder: (BuildContext context) => [
-                        PopupMenuItem<String>(
-                          value: 'reset',
-                          child: const Row(
-                            children: [
-                              Icon(Icons.delete_sweep, size: 18),
-                              SizedBox(width: 8),
-                              Text('Clear all data'),
-                            ],
-                          ),
-                        ),
-                      ],
-                      onSelected: (value) async {
-                        if (value == 'reset') {
-                          final didConfirm = await showDialog<bool>(
-                            context: context,
-                            builder: (dialogContext) => AlertDialog(
-                              backgroundColor: AppColors.surface(context),
-                              title: Text(
-                                'Clear all sync data?',
-                                style: TextStyle(
-                                  color: AppColors.textPrimary(context),
-                                ),
-                              ),
-                              content: Text(
-                                'This will delete all offline queue items, conflicts, and sync history. This action cannot be undone.',
-                                style: TextStyle(
-                                  color: AppColors.textSecondary(context),
-                                ),
-                              ),
-                              actions: [
-                                TextButton(
-                                  onPressed: () =>
-                                      Navigator.pop(dialogContext, false),
-                                  child: const Text('Cancel'),
-                                ),
-                                TextButton(
-                                  onPressed: () =>
-                                      Navigator.pop(dialogContext, true),
-                                  style: TextButton.styleFrom(
-                                    foregroundColor: Colors.red,
-                                  ),
-                                  child: const Text('Clear'),
-                                ),
-                              ],
-                            ),
-                          );
-
-                          if (didConfirm == true) {
-                            if (!mounted) return;
-                            await _patientSyncService.resetAllData();
-                            await _taskSyncService.resetAllData();
-                            await _patientSyncService.refreshSyncStatus();
-                            if (!mounted) return;
-                            // ignore: use_build_context_synchronously
-                            ScaffoldMessenger.of(
-                              // ignore: use_build_context_synchronously
-                              context,
-                            ).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'Sync data cleared successfully.',
-                                ),
-                                behavior: SnackBarBehavior.floating,
-                                duration: Duration(seconds: 2),
-                              ),
-                            );
-                          }
-                        }
-                      },
-                    ),
-                  ],
-                ),
-              ],
-            ],
-          ),
-        );
-      },
+        ],
+      ),
+    );
+    if (!mounted || didConfirm != true) return;
+    await _patientSyncService.resetAllData();
+    await _taskSyncService.resetAllData();
+    await _patientSyncService.refreshSyncStatus();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Sync data cleared successfully.')),
     );
   }
 
@@ -1083,46 +732,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     ),
   ),
 ),
-    );
-  }
-
-  Widget _statBadge({
-    required IconData icon,
-    required String label,
-    required int value,
-    required Color color,
-    required bool isDark,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: isDark ? 0.15 : 0.08),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.25)),
-      ),
-      child: Column(
-        children: [
-          Icon(icon, color: color, size: 18),
-          const SizedBox(height: 4),
-          Text(
-            value.toString(),
-            style: TextStyle(
-              fontWeight: FontWeight.w700,
-              fontSize: 16,
-              color: color,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-              color: AppColors.textSecondary(context),
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -1744,15 +1353,16 @@ class _HomePageState extends ConsumerState<HomePage> {
                           ),
                           const SizedBox(height: 14),
                           // Action buttons
-                          Row(
-                            children: [
-                              Expanded(
-                                child: SizedBox(
-                                  height: 52,
+                          IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(
                                   child: OutlinedButton(
                                     onPressed: () =>
                                         Navigator.pop(modalContext, false),
                                     style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size.fromHeight(52),
                                       foregroundColor: isDarkSheet
                                           ? const Color(0xFFB0C0CC)
                                           : const Color(0xFF3A5060),
@@ -1768,24 +1378,28 @@ class _HomePageState extends ConsumerState<HomePage> {
                                         borderRadius: BorderRadius.circular(16),
                                       ),
                                       textStyle: const TextStyle(
+                                        fontFamily: 'Outfit',
                                         fontSize: 15,
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
-                                    child: Text(l10n.tr('common.cancel')),
+                                    child: Text(
+                                      l10n.tr('common.cancel'),
+                                      textAlign: TextAlign.center,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: GlassButton(
-                                  label: l10n.tr('common.confirmSelection'),
-                                  height: 52,
-                                  onPressed: () =>
-                                      Navigator.pop(modalContext, true),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: GlassButton(
+                                    label: l10n.tr('common.confirmSelection'),
+                                    height: 52,
+                                    onPressed: () =>
+                                        Navigator.pop(modalContext, true),
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ],
                       ),
@@ -1804,42 +1418,5 @@ class _HomePageState extends ConsumerState<HomePage> {
       final locale = Locale(selectedCode);
       await ref.read(appLocaleProvider.notifier).setLocale(locale);
     }
-  }
-}
-
-/// A sync icon that actually rotates while a sync is in progress.
-/// (Replaces a fake `AlwaysStoppedAnimation(DateTime.now()…)` that never spun.)
-class _SpinningSyncIcon extends StatefulWidget {
-  const _SpinningSyncIcon({
-    this.color = const Color(0xFF0EA5E9),
-    this.size = 20,
-  });
-
-  final Color color;
-  final double size;
-
-  @override
-  State<_SpinningSyncIcon> createState() => _SpinningSyncIconState();
-}
-
-class _SpinningSyncIconState extends State<_SpinningSyncIcon>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1100),
-  )..repeat();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return RotationTransition(
-      turns: _controller,
-      child: Icon(Icons.sync, color: widget.color, size: widget.size),
-    );
   }
 }

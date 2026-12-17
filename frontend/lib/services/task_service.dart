@@ -8,92 +8,94 @@ import '../task/task_model.dart';
 import '../offline/connectivity_service.dart';
 import '../offline/task_offline_dao.dart';
 import '../offline/task_offline_entity.dart';
+import '../offline/sync_status_offline.dart';
 
 class TaskService {
-  final String baseUrl = AppConfig.tasksBaseUrl;
+  TaskService({String? baseUrl, ConnectivityService? connectivity})
+    : baseUrl = baseUrl ?? AppConfig.tasksBaseUrl,
+      _connectivity = connectivity ?? ConnectivityService();
 
-  final ConnectivityService _connectivity = ConnectivityService();
+  final String baseUrl;
+  final ConnectivityService _connectivity;
   final TaskOfflineDao _offlineDao = TaskOfflineDao();
+
+  TaskModel _offlineToModel(TaskOfflineEntity task) => TaskModel(
+    id: task.serverId,
+    uuid: task.uuid,
+    title: task.title,
+    description: task.description ?? '',
+    status: _stringToStatus(task.status),
+  );
+
+  Future<List<TaskModel>> _offlineTaskModels() async {
+    final rows = await _offlineDao.getAllActive();
+    return rows.map(_offlineToModel).toList();
+  }
 
   // ================= FETCH TASKS =================
   Future<List<TaskModel>> fetchTodayTasks(String token) async {
-    final isOnline = await _connectivity.isOnline();
+    if (!await _connectivity.isOnline()) return _offlineTaskModels();
 
-    // Load local non-deleted tasks first so we can merge unsynced local data.
-    final offlineTasks = await _offlineDao.getAllActive();
-    debugPrint("Loaded ${offlineTasks.length} local active tasks");
-
-    final offlineModels = offlineTasks.map((t) {
-      return TaskModel(
-        id: t.serverId,
-        uuid: t.uuid,
-        title: t.title,
-        description: t.description ?? "",
-        status: _stringToStatus(t.status),
-      );
-    }).toList();
-
-    // 🔴 If offline → return only offline
-    if (!isOnline) {
-      debugPrint("Offline mode: returning ${offlineModels.length} local tasks");
-      return offlineModels;
-    }
-
-    // 🟢 ONLINE → fetch backend tasks
     try {
-      final response = await http.get(
-        Uri.parse("$baseUrl/today"),
-        headers: {
-          "Authorization": "Bearer $token",
-        },
-      );
+      final response = await http
+          .get(
+            Uri.parse('$baseUrl/today'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) return await _offlineTaskModels();
 
-      if (response.statusCode != 200) {
-        debugPrint("Backend fetch failed (${response.statusCode}), returning offline tasks");
-        return offlineModels;
-      }
+      final List rows = jsonDecode(response.body);
+      final onlineTasks = rows.map((e) => TaskModel.fromJson(e)).toList();
+      final cached = <TaskOfflineEntity>[];
 
-      final List list = jsonDecode(response.body);
-      final onlineTasks = list.map((e) => TaskModel.fromJson(e)).toList();
-      debugPrint("Loaded ${onlineTasks.length} tasks from backend");
-
-      for (final onlineTask in onlineTasks) {
-        await _offlineDao.upsertSynced(
-          TaskOfflineEntity(
-            uuid: onlineTask.uuid,
-            serverId: onlineTask.id,
-            title: onlineTask.title,
-            description: onlineTask.description,
-            status: _statusToString(onlineTask.status),
-            createdDate: DateTime.now().toIso8601String(),
+      for (final task in onlineTasks) {
+        cached.add(
+          await _offlineDao.upsertSynced(
+            TaskOfflineEntity(
+              uuid: task.uuid,
+              serverId: task.id,
+              title: task.title,
+              description: task.description,
+              status: _statusToString(task.status),
+              createdDate: DateTime.now().toIso8601String(),
+            ),
+            fromRefresh: true,
           ),
         );
       }
 
-      // Keep unsynced local tasks visible while still showing backend source of truth.
-      final unsyncedLocal =
-          offlineModels.where((task) => task.id == null).toList();
-      if (unsyncedLocal.isEmpty) {
-        return onlineTasks;
+      // Pull the latest queue after the network request. A GET is not an
+      // acknowledgement of edits or deletes, even if the same server ID exists.
+      final queue = await _offlineDao.getQueuedChanges();
+      final queueById = {
+        for (final task in queue)
+          if (task.serverId != null) task.serverId!: task,
+      };
+      final queueByUuid = {for (final task in queue) task.uuid: task};
+      final visible = <String, TaskModel>{};
+
+      for (final task in cached) {
+        final row = queueById[task.serverId] ?? queueByUuid[task.uuid] ?? task;
+        if (row.syncStatus == SyncStatusOffline.deleted) continue;
+        visible[row.uuid] = _offlineToModel(row);
       }
 
-      final onlineKeys = onlineTasks.map(_taskKey).toSet();
-      final merged = <TaskModel>[...onlineTasks];
+      final onlineKeys = visible.values.map(_taskKey).toSet();
+      final localCreates = queue
+          .where(
+            (task) =>
+                task.serverId == null &&
+                task.syncStatus == SyncStatusOffline.pending &&
+                !visible.containsKey(task.uuid),
+          )
+          .map(_offlineToModel)
+          .where((task) => !onlineKeys.contains(_taskKey(task)));
 
-      for (final localTask in unsyncedLocal) {
-        final key = _taskKey(localTask);
-        if (!onlineKeys.contains(key)) {
-          merged.insert(0, localTask);
-        }
-      }
-
-      debugPrint(
-        "Merged ${unsyncedLocal.length} unsynced local tasks with backend list",
-      );
-      return merged;
+      return [...localCreates, ...visible.values];
     } catch (e) {
-      debugPrint("Error fetching from backend: $e");
-      return offlineModels;
+      debugPrint('Error fetching tasks; using the offline cache');
+      return _offlineTaskModels();
     }
   }
 
@@ -163,7 +165,9 @@ class TaskService {
           ),
         );
       } else {
-        debugPrint("Backend returned ${response.statusCode}, falling back to offline");
+        debugPrint(
+          "Backend returned ${response.statusCode}, falling back to offline",
+        );
         // Fallback: save offline if backend fails
         await _offlineDao.insert(
           TaskOfflineEntity(
@@ -291,7 +295,9 @@ class TaskService {
         await _offlineDao.hardDeleteByUuid(uuid);
         return true;
       } else {
-        debugPrint("Delete failed with status: ${response.statusCode}, marking for offline deletion");
+        debugPrint(
+          "Delete failed with status: ${response.statusCode}, marking for offline deletion",
+        );
         // Fallback: mark for deletion locally
         await _offlineDao.markDeletedByUuid(uuid);
         return false;

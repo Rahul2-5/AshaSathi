@@ -21,6 +21,7 @@ import '../providers/family_provider.dart';
 import '../providers/login_provider.dart';
 import '../providers/patient_provider.dart';
 import '../providers/task_provider.dart';
+import 'account_drawer.dart';
 import 'retained_tab_view.dart';
 
 class MainNavigation extends ConsumerStatefulWidget {
@@ -38,9 +39,6 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
 
   int _currentIndex = 0;
   late final Set<int> _visitedTabs;
-  late final AnimationController _drawerContentController;
-  late final Animation<double> _drawerFadeAnimation;
-  late final Animation<Offset> _drawerSlideAnimation;
   late final AnimationController _themeRevealController;
   Offset? _lastThemeToggleTapPosition;
   Offset _themeRevealCenter = Offset.zero;
@@ -94,24 +92,6 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
     _currentIndex = widget.initialIndex.clamp(0, 3);
     _visitedTabs = {_currentIndex};
     _familySearchController = TextEditingController();
-    _drawerContentController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 300),
-      reverseDuration: const Duration(milliseconds: 300),
-    );
-    _drawerFadeAnimation = CurvedAnimation(
-      parent: _drawerContentController,
-      curve: Curves.easeOutCubic,
-      reverseCurve: Curves.easeOutCubic,
-    );
-    _drawerSlideAnimation =
-        Tween<Offset>(begin: const Offset(-0.08, 0), end: Offset.zero).animate(
-          CurvedAnimation(
-            parent: _drawerContentController,
-            curve: Curves.easeOutCubic,
-            reverseCurve: Curves.easeOutCubic,
-          ),
-        );
     _themeRevealController =
         AnimationController(vsync: this, duration: _themeTransitionDuration)
           ..addStatusListener((status) {
@@ -133,7 +113,6 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
   void dispose() {
     _familySearchController.dispose();
     _themeRevealController.dispose();
-    _drawerContentController.dispose();
     super.dispose();
   }
 
@@ -148,41 +127,21 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
     final scaffold = GradientScaffold(
       extendBody: true,
       extendBodyBehindAppBar: true,
-      onDrawerChanged: (isOpened) {
-        if (isOpened) {
-          _drawerContentController.forward(from: 0);
-        } else {
-          _drawerContentController.reverse();
-        }
-      },
       appBar: GlassAppBar(
         centerTitle: true,
         leading: Padding(
           padding: const EdgeInsets.only(left: 8),
-          child: Tooltip(
-            message: 'Logout',
-            child: IconButton(
-              style: IconButton.styleFrom(
-                backgroundColor: isDark
-                    ? Colors.white.withValues(alpha: 0.08)
-                    : Colors.white.withValues(alpha: 0.55),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
+          child: Builder(
+            builder: (scaffoldContext) => IconButton(
+              key: const Key('open-account-menu'),
+              tooltip: MaterialLocalizations.of(context).openAppDrawerTooltip,
               icon: Icon(
-                Icons.logout_rounded,
-                size: 18,
-                color: isDark ? AppColors.accentCyan : AppColors.teal,
+                Icons.menu_rounded,
+                color: Theme.of(context).colorScheme.primary,
               ),
-              onPressed: () async {
-                final navigator = Navigator.of(context);
-                await ref.read(loginProvider.notifier).logout();
-                if (!mounted) return;
-                navigator.pushNamedAndRemoveUntil(
-                  '/login',
-                  (route) => false,
-                );
+              onPressed: () {
+                FocusManager.instance.primaryFocus?.unfocus();
+                Scaffold.of(scaffoldContext).openDrawer();
               },
             ),
           ),
@@ -258,7 +217,7 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
           ),
         ],
       ),
-      drawer: _buildDrawer(context),
+      drawer: AccountDrawer(currentIndex: _currentIndex, onSelectTab: _selectTab),
 
       bottomNavigationBar: CustomBottomNavBar(
         currentIndex: _currentIndex,
@@ -1086,109 +1045,6 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
     );
   }
 
-  Widget _buildDrawer(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    return Drawer(
-      backgroundColor: Colors.transparent,
-      elevation: 0,
-      width: 280,
-      child: GlassContainer(
-        borderRadius: const BorderRadius.only(
-          topRight: Radius.circular(30),
-          bottomRight: Radius.circular(30),
-        ),
-        blur: 24,
-        child: SlideTransition(
-          position: _drawerSlideAnimation,
-          child: FadeTransition(
-            opacity: _drawerFadeAnimation,
-            child: ListView(
-              padding: EdgeInsets.zero,
-              children: [
-                DrawerHeader(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: isDark
-                          ? [
-                              Colors.white.withValues(alpha: 0.1),
-                              Colors.white.withValues(alpha: 0.05),
-                            ]
-                          : [
-                              const Color(0xFF14A7A0).withValues(alpha: 0.8),
-                              const Color(0xFF2ED1B0).withValues(alpha: 0.6),
-                            ],
-                    ),
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Container(
-                        width: 64,
-                        height: 64,
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.14),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.health_and_safety_outlined,
-                          size: 34,
-                          color: Colors.white,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'AshaSathi',
-                        style: TextStyle(
-                          color: isDark
-                              ? const Color(0xFFE6EDF3)
-                              : Colors.white,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Community care dashboard',
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.85),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.logout, color: Colors.red),
-                  title: Text(
-                    context.l10n.tr('drawer.logout'),
-                    style: TextStyle(
-                      color: isDark
-                          ? const Color(0xFFE6EDF3)
-                          : const Color(0xFF1F252B),
-                    ),
-                  ),
-                  onTap: () async {
-                    Navigator.pop(context);
-                    await ref.read(loginProvider.notifier).logout();
-                    if (!context.mounted) return;
-                    Navigator.pushNamedAndRemoveUntil(
-                      context,
-                      '/login',
-                      (route) => false,
-                    );
-                  },
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class _InverseCircularRevealClipper extends CustomClipper<Path> {
