@@ -15,6 +15,7 @@ import '../offline/patient_offline_dao.dart';
 import '../offline/patient_sync_service.dart';
 import '../offline/connectivity_service.dart';
 import '../screens/medical_vision/medical_vision_api.dart';
+import '../screens/medical_vision/lab_result_status.dart';
 
 import 'patient_model.dart';
 import 'record_components.dart';
@@ -570,6 +571,11 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
                   ),
                 ],
               ),
+            ],
+
+            if (latest.unassessedLabCount > 0) ...[
+              const SizedBox(height: 12),
+              LabReviewNotice(count: latest.unassessedLabCount),
             ],
 
             // ── Abnormal Labs ─────────────────────────────────────────────

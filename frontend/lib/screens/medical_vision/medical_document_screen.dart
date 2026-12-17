@@ -15,6 +15,7 @@ import 'package:http_parser/http_parser.dart' show MediaType;
 import 'package:frontend/providers/login_provider.dart';
 import 'package:frontend/screens/medical_vision/patient_assign_sheet.dart';
 
+import 'lab_result_status.dart';
 // ─── Models ──────────────────────────────────────────────────────────────────
 
 class MedicalMedicine {
@@ -57,11 +58,11 @@ class MedicalLabResult {
   });
 
   factory MedicalLabResult.fromJson(Map<String, dynamic> j) => MedicalLabResult(
-        testName: j['testName'] ?? '',
-        value: j['value'] ?? '',
-        unit: j['unit'] ?? '',
-        severity: j['severity'] ?? 'NORMAL',
-        referenceRange: j['referenceRange'] ?? '',
+        testName: j['testName']?.toString() ?? '',
+        value: j['value']?.toString() ?? '',
+        unit: j['unit']?.toString() ?? '',
+        severity: labStatusFromWire(j['severity']),
+        referenceRange: j['referenceRange']?.toString() ?? '',
       );
 }
 
@@ -106,8 +107,8 @@ class MedicalDocumentResult {
         medicines: (j['medicines'] as List? ?? [])
             .map((m) => MedicalMedicine.fromJson(m))
             .toList(),
-        labResults: (j['labResults'] as List? ?? [])
-            .map((l) => MedicalLabResult.fromJson(l))
+        labResults: wireLabRows(j['labResults'])
+            .map(MedicalLabResult.fromJson)
             .toList(),
       );
 }
@@ -1135,6 +1136,9 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen> {
 
   Widget _buildLabResultsSection(bool isDark) {
     final labs = _result?.labResults ?? [];
+    final unassessed = labs
+        .where((lab) => lab.severity == unassessedLabStatus)
+        .length;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
       child: GlassContainer(
@@ -1147,87 +1151,19 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen> {
             const SizedBox(height: 14),
             if (labs.isEmpty)
               _emptyState('No lab results extracted', isDark)
-            else
-              ...labs.map((l) => _labResultRow(l, isDark)),
+            else ...[
+              if (unassessed > 0) LabReviewNotice(count: unassessed),
+              for (final lab in labs)
+                LabResultCard(
+                  testName: lab.testName,
+                  value: lab.value,
+                  unit: lab.unit,
+                  referenceRange: lab.referenceRange,
+                  severity: lab.severity,
+                ),
+            ],
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _labResultRow(MedicalLabResult lab, bool isDark) {
-    Color severityColor;
-    IconData severityIcon;
-    switch (lab.severity) {
-      case 'CRITICAL':
-        severityColor = const Color(0xFFDC2626);
-        severityIcon = Icons.warning_rounded;
-        break;
-      case 'HIGH':
-        severityColor = const Color(0xFFEF4444);
-        severityIcon = Icons.arrow_upward_rounded;
-        break;
-      case 'LOW':
-        severityColor = const Color(0xFFF59E0B);
-        severityIcon = Icons.arrow_downward_rounded;
-        break;
-      default:
-        severityColor = const Color(0xFF22C55E);
-        severityIcon = Icons.check_rounded;
-    }
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: severityColor.withValues(alpha: 0.4)),
-        color: severityColor.withValues(alpha: isDark ? 0.07 : 0.04),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(lab.testName,
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                if (lab.referenceRange.isNotEmpty)
-                  Text('Ref: ${lab.referenceRange}',
-                      style: TextStyle(
-                          fontSize: 11,
-                          color: isDark
-                              ? const Color(0xFF9FB0C0)
-                              : const Color(0xFF667384))),
-              ],
-            ),
-          ),
-          Text('${lab.value} ${lab.unit}',
-              style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: severityColor,
-                  fontFeatures: [const FontFeature.tabularFigures()])),
-          const SizedBox(width: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: severityColor.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(severityIcon, size: 10, color: severityColor),
-                const SizedBox(width: 3),
-                Text(lab.severity,
-                    style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: severityColor)),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }

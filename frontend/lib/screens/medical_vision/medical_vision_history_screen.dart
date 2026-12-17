@@ -9,6 +9,8 @@ import 'package:frontend/constants/app_colors.dart';
 import 'package:frontend/localization/app_localizations.dart';
 import 'package:frontend/utils/app_snackbar.dart';
 
+import 'lab_result_status.dart';
+
 /// Lists every scanned medical document with its AI summary, status, date and
 /// the patient it was assigned to. Tap a card to see the full detail.
 class MedicalVisionHistoryScreen extends ConsumerStatefulWidget {
@@ -324,6 +326,20 @@ class _MedicalVisionHistoryScreenState
                           color: isDark
                               ? const Color(0xFF8294A4)
                               : const Color(0xFF8693A0))),
+                ],
+
+                if (doc.unassessedLabCount > 0) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    context.l10n.tr(
+                      'lab.reviewCount',
+                      args: {'count': '${doc.unassessedLabCount}'},
+                    ),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ],
 
                 // ── Chips row ───────────────────────────────────────────────
@@ -737,13 +753,17 @@ class _DetailSheetState extends State<_DetailSheet> {
   Widget _body(ScrollController controller, bool isDark) {
     final d = _detail!;
     final medicines = d['medicines'] as List? ?? [];
-    final labs = d['labResults'] as List? ?? [];
+    final labs = wireLabRows(d['labResults']);
+    final unassessed = labs
+        .where((lab) => labStatusFromWire(lab['severity']) == unassessedLabStatus)
+        .length;
     final summary = (d['aiSummary'] as String? ?? '').trim();
     final ashaActions = (d['ashaActions'] as String? ?? '').trim();
     final actions = ashaActions.isNotEmpty
         ? ashaActions.split('|').map((s) => s.trim()).where((s) => s.isNotEmpty).toList()
         : <String>[];
-    final hasCritical = labs.any((l) => l['severity'] == 'CRITICAL');
+    final hasCritical =
+        labs.any((lab) => labStatusFromWire(lab['severity']) == 'CRITICAL');
 
     return ListView(
       controller: controller,
@@ -915,7 +935,15 @@ class _DetailSheetState extends State<_DetailSheet> {
               Icons.biotech_rounded,
               isDark),
           const SizedBox(height: 8),
-          ...labs.map((l) => _labRow(l, isDark)),
+          if (unassessed > 0) LabReviewNotice(count: unassessed),
+          for (final lab in labs)
+            LabResultCard(
+              testName: lab['testName']?.toString() ?? '',
+              value: lab['value']?.toString() ?? '',
+              unit: lab['unit']?.toString() ?? '',
+              referenceRange: lab['referenceRange']?.toString() ?? '',
+              severity: lab['severity'],
+            ),
         ],
       ],
     );
@@ -1043,84 +1071,6 @@ class _DetailSheetState extends State<_DetailSheet> {
               ],
             ),
           ],
-        ],
-      ),
-    );
-  }
-
-  Widget _labRow(Map<String, dynamic> l, bool isDark) {
-    final severity = l['severity'] as String? ?? 'NORMAL';
-    Color color;
-    IconData icon;
-    switch (severity) {
-      case 'CRITICAL':
-        color = const Color(0xFFDC2626);
-        icon = Icons.warning_rounded;
-        break;
-      case 'HIGH':
-        color = const Color(0xFFEF4444);
-        icon = Icons.arrow_upward_rounded;
-        break;
-      case 'LOW':
-        color = const Color(0xFFF59E0B);
-        icon = Icons.arrow_downward_rounded;
-        break;
-      default:
-        color = const Color(0xFF22C55E);
-        icon = Icons.check_rounded;
-    }
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.4)),
-        color: color.withValues(alpha: isDark ? 0.07 : 0.04),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(l['testName'] ?? '',
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                if ((l['referenceRange'] as String? ?? '').isNotEmpty)
-                  Text('Ref: ${l['referenceRange']}',
-                      style: TextStyle(
-                          fontSize: 11,
-                          color: isDark
-                              ? const Color(0xFF9FB0C0)
-                              : const Color(0xFF667384))),
-              ],
-            ),
-          ),
-          Text('${l['value'] ?? ''} ${l['unit'] ?? ''}'.trim(),
-              style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: color)),
-          const SizedBox(width: 8),
-          Container(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 10, color: color),
-                const SizedBox(width: 3),
-                Text(severity,
-                    style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: color)),
-              ],
-            ),
-          ),
         ],
       ),
     );

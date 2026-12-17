@@ -49,6 +49,10 @@ class AppLocalizations {
 
   static const Map<String, Map<String, String>> _localizedValues = {
     'en': {
+      'lab.unassessed': 'Needs review',
+      'lab.reviewNotice': 'Some lab results could not be assessed automatically. Review the original report.',
+      'lab.reportedRange': 'Reported range: {range}',
+      'lab.reviewCount': 'Results needing review: {count}',
       'app.name': 'AshaSathi',
       'common.cancel': 'Cancel',
       'common.back': 'Back',
@@ -371,6 +375,10 @@ class AppLocalizations {
       'vision.allScansDeleted': 'All scans deleted',
     },
     'hi': {
+      'lab.unassessed': 'समीक्षा आवश्यक',
+      'lab.reviewNotice': 'कुछ जाँच परिणामों का स्वतः आकलन नहीं हो सका। मूल रिपोर्ट देखें।',
+      'lab.reportedRange': 'रिपोर्ट में दी गई सीमा: {range}',
+      'lab.reviewCount': 'समीक्षा के लिए परिणाम: {count}',
       'app.name': 'आशासाथी',
       'common.cancel': 'रद्द करें',
       'common.back': 'वापस',
@@ -611,6 +619,10 @@ class AppLocalizations {
       'phc.genderDistribution': 'लिंग वितरण',
     },
     'bn': {
+      'lab.unassessed': 'পর্যালোচনা প্রয়োজন',
+      'lab.reviewNotice': 'কিছু পরীক্ষার ফল স্বয়ংক্রিয়ভাবে মূল্যায়ন করা যায়নি। মূল রিপোর্ট দেখুন।',
+      'lab.reportedRange': 'রিপোর্টে দেওয়া সীমা: {range}',
+      'lab.reviewCount': 'পর্যালোচনা প্রয়োজন এমন ফল: {count}',
       'app.name': 'আশাসাথী',
       'common.cancel': 'বাতিল',
       'common.back': 'ফিরে যান',
@@ -862,6 +874,10 @@ class AppLocalizations {
       'phc.genderDistribution': 'লিঙ্গ বণ্টন',
     },
     'te': {
+      'lab.unassessed': 'సమీక్ష అవసరం',
+      'lab.reviewNotice': 'కొన్ని పరీక్ష ఫలితాలను స్వయంచాలకంగా అంచనా వేయలేకపోయాం. అసలు నివేదికను చూడండి.',
+      'lab.reportedRange': 'నివేదికలోని పరిధి: {range}',
+      'lab.reviewCount': 'సమీక్షించాల్సిన ఫలితాలు: {count}',
       'app.name': 'ఆశాసాథి',
       'common.cancel': 'రద్దు',
       'common.confirm': 'నిర్ధారించండి',
@@ -1112,6 +1128,10 @@ class AppLocalizations {
       'phc.genderDistribution': 'లింగ విభజన',
     },
     'mr': {
+      'lab.unassessed': 'पुनरावलोकन आवश्यक',
+      'lab.reviewNotice': 'काही चाचणी निकालांचे स्वयंचलित मूल्यमापन करता आले नाही. मूळ अहवाल तपासा.',
+      'lab.reportedRange': 'अहवालातील मर्यादा: {range}',
+      'lab.reviewCount': 'तपासायचे निकाल: {count}',
       'app.name': 'आशासाथी',
       'common.cancel': 'रद्द करा',
       'common.back': 'मागे',
@@ -1363,6 +1383,10 @@ class AppLocalizations {
       'phc.genderDistribution': 'लिंग वितरण',
     },
     'ta': {
+      'lab.unassessed': 'மதிப்பாய்வு தேவை',
+      'lab.reviewNotice': 'சில பரிசோதனை முடிவுகளைத் தானாக மதிப்பிட முடியவில்லை. அசல் அறிக்கையைப் பார்க்கவும்.',
+      'lab.reportedRange': 'அறிக்கையிலுள்ள வரம்பு: {range}',
+      'lab.reviewCount': 'மதிப்பாய்வு செய்ய வேண்டிய முடிவுகள்: {count}',
       'app.name': 'ஆஷா சாத்தி',
       'common.cancel': 'ரத்து',
       'common.back': 'பின்செல்',
@@ -1619,6 +1643,10 @@ class AppLocalizations {
       'phc.genderDistribution': 'பாலினப் பகிர்வு',
     },
     'gu': {
+      'lab.unassessed': 'સમીક્ષા જરૂરી',
+      'lab.reviewNotice': 'કેટલાક પરીક્ષણ પરિણામોનું આપમેળે મૂલ્યાંકન થઈ શક્યું નથી. મૂળ રિપોર્ટ જુઓ.',
+      'lab.reportedRange': 'રિપોર્ટમાં દર્શાવેલી શ્રેણી: {range}',
+      'lab.reviewCount': 'તપાસવાનાં પરિણામો: {count}',
       'app.name': 'આશાસાથી',
       'common.cancel': 'રદ કરો',
       'common.back': 'પાછળ',
