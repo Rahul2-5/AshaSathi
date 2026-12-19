@@ -57,9 +57,21 @@ class _PhcDashboardPageState extends ConsumerState<PhcDashboardPage> {
                         key: const ValueKey('phc-content'),
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          _buildKeyMetricsSection(state),
-                          const SizedBox(height: 28),
-                          _buildSummaryCards(state),
+                          if (state.fromCache || state.isUnavailable) ...[
+                            Text(context.l10n.tr(state.fromCache
+                                ? 'patients.showingSaved'
+                                : 'patients.refreshFailed')),
+                            TextButton(
+                              onPressed: state.loading ? null : _loadPatientData,
+                              child: Text(context.l10n.tr('common.retry')),
+                            ),
+                            const SizedBox(height: 12),
+                          ],
+                          if (!state.isUnavailable || state.patients.isNotEmpty) ...[
+                            _buildKeyMetricsSection(state),
+                            const SizedBox(height: 28),
+                            _buildSummaryCards(state),
+                          ],
                         ],
                       ),
               ),
@@ -172,14 +184,12 @@ class _PhcDashboardPageState extends ConsumerState<PhcDashboardPage> {
   Widget _buildSummaryCards(PatientListState state) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final maleCount = state.patients
-        .where((p) => p.gender.toLowerCase() == 'male')
+        .where((p) => normalizeGender(p.gender) == 'male')
         .length;
     final femaleCount = state.patients
-        .where((p) => p.gender.toLowerCase() == 'female')
+        .where((p) => normalizeGender(p.gender) == 'female')
         .length;
-    final otherCount = state.patients
-        .where((p) => p.gender.toLowerCase() == 'other')
-        .length;
+    final otherCount = state.patients.length - maleCount - femaleCount;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -215,7 +225,7 @@ class _PhcDashboardPageState extends ConsumerState<PhcDashboardPage> {
             const SizedBox(width: 12),
             Expanded(
               child: _summaryCard(
-                title: context.l10n.tr('patient.other'),
+                title: context.l10n.tr('phc.otherOrNotRecorded'),
                 count: otherCount,
                 icon: Icons.person_outline,
                 color: const Color(0xFF8B5CF6),

@@ -50,6 +50,10 @@ class TaskOfflineDao {
         // A server GET may only have a numeric ID. Don't change the ID that
         // offline edits and deletes use to address the existing SQLite row.
         if (existing != null) 'uuid': existing['uuid'],
+        // A legacy PUT may acknowledge without returning a date. An edit
+        // never moves an existing task into the current day's list.
+        if (task.createdDate.isEmpty && existing != null)
+          'createdDate': existing['createdDate'],
         'syncStatus': SyncStatusOffline.synced,
         'updatedAt': DateTime.now().millisecondsSinceEpoch,
       };
@@ -106,23 +110,35 @@ class TaskOfflineDao {
     return result.map(TaskOfflineEntity.fromMap).toList();
   }
 
-  Future<List<TaskOfflineEntity>> getAllActive() async {
+  Future<List<TaskOfflineEntity>> getAllActive({String? calendarDay}) async {
     final db = await _db.database;
     final result = await db.query(
       AppDatabaseOffline.taskTable,
-      where: 'syncStatus != ?',
-      whereArgs: [SyncStatusOffline.deleted],
+      where:
+          'syncStatus != ?${calendarDay == null ? '' : ' AND substr(createdDate, 1, 10) = ?'}',
+      whereArgs: [
+        SyncStatusOffline.deleted,
+        if (calendarDay != null) calendarDay,
+      ],
       orderBy: 'updatedAt DESC',
     );
 
     return result.map(TaskOfflineEntity.fromMap).toList();
   }
 
-  Future<void> markSynced({required int localId, required int serverId}) async {
+  Future<void> markSynced({
+    required int localId,
+    required int serverId,
+    String? createdDate,
+  }) async {
     final db = await _db.database;
     await db.update(
       AppDatabaseOffline.taskTable,
-      {'syncStatus': SyncStatusOffline.synced, 'serverId': serverId},
+      {
+        'syncStatus': SyncStatusOffline.synced,
+        'serverId': serverId,
+        if (createdDate != null) 'createdDate': createdDate,
+      },
       where: 'localId = ?',
       whereArgs: [localId],
     );

@@ -135,48 +135,71 @@ public class ValidationService {
 
     // ─── Lab Validation ─────────────────────────────────────────────────────
 
+    private static final String DECIMAL_TEXT = "[+-]?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)";
+    private static final java.util.regex.Pattern DECIMAL = java.util.regex.Pattern.compile(DECIMAL_TEXT);
+    private static final java.util.regex.Pattern PRINTED_RANGE = java.util.regex.Pattern.compile(
+            "(" + DECIMAL_TEXT + ")\\s*(?:-|–|—|to)\\s*(" + DECIMAL_TEXT + ")(?:\\s+(.+))?",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
     /**
-     * Validates a lab result value against the reference range in lab_reference_ranges.
-     * Returns severity: NORMAL, LOW, HIGH, or CRITICAL.
+     * An absent result means the value could not be compared, not that it is normal.
+     * Do not remove qualifiers, units or stray OCR fragments from the value.
      */
-    public LabResult.Severity validateLabResult(String testName, String valueStr) {
-        if (testName == null || valueStr == null || valueStr.isBlank()) {
-            return LabResult.Severity.NORMAL;
+    public Optional<LabResult.Severity> validateLabResult(
+            String testName, String rawValue, String unit, String reportedRange) {
+        if (testName == null || testName.isBlank() || rawValue == null || reportedRange == null
+                || !DECIMAL.matcher(rawValue.trim()).matches()) {
+            return Optional.empty();
         }
 
-        double value;
-        try {
-            // Strip any non-numeric characters except decimal point and minus sign
-            String cleaned = valueStr.replaceAll("[^0-9.\\-]", "").trim();
-            value = Double.parseDouble(cleaned);
-        } catch (NumberFormatException e) {
-            log.warn("Could not parse lab value '{}' for test '{}' — defaulting to NORMAL", valueStr, testName);
-            return LabResult.Severity.NORMAL;
+        double value = Double.parseDouble(rawValue.trim());
+        if (!Double.isFinite(value)) {
+            return Optional.empty();
         }
 
-        Optional<LabReferenceRange> rangeOpt = labReferenceRangeRepository.findByTestNameIgnoreCase(testName.trim());
-        if (rangeOpt.isEmpty()) {
-            log.debug("No reference range found for test '{}' — defaulting to NORMAL", testName);
-            return LabResult.Severity.NORMAL;
+        var reference = labReferenceRangeRepository.findByTestNameIgnoreCase(testName.trim());
+        if (reference.isEmpty()) {
+            return Optional.empty();
         }
 
-        LabReferenceRange range = rangeOpt.get();
-
-        // Critical thresholds take priority
-        if (range.getCriticalLow() != null && value < range.getCriticalLow()) {
-            return LabResult.Severity.CRITICAL;
-        }
-        if (range.getCriticalHigh() != null && value > range.getCriticalHigh()) {
-            return LabResult.Severity.CRITICAL;
-        }
-        if (range.getMinValue() != null && value < range.getMinValue()) {
-            return LabResult.Severity.LOW;
-        }
-        if (range.getMaxValue() != null && value > range.getMaxValue()) {
-            return LabResult.Severity.HIGH;
+        LabReferenceRange range = reference.get();
+        String expectedUnit = normalizeLabUnit(range.getUnit());
+        if (expectedUnit.isEmpty() || !expectedUnit.equals(normalizeLabUnit(unit))
+                || (range.getGender() != null && !range.getGender().isBlank()
+                    && !"ALL".equalsIgnoreCase(range.getGender().trim()))) {
+            return Optional.empty();
         }
 
-        return LabResult.Severity.NORMAL;
+        Double min = range.getMinValue();
+        Double max = range.getMaxValue();
+        Double criticalLow = range.getCriticalLow();
+        Double criticalHigh = range.getCriticalHigh();
+        if (min == null || max == null || !Double.isFinite(min) || !Double.isFinite(max) || min > max
+                || (criticalLow != null && (!Double.isFinite(criticalLow) || criticalLow > min))
+                || (criticalHigh != null && (!Double.isFinite(criticalHigh) || criticalHigh < max))) {
+            return Optional.empty();
+        }
+
+        // The extracted printed interval is not trusted as a substitute for a
+        // reference, but a contradiction (or missing/unclear interval) must
+        // prevent the app from confidently classifying the result.
+        var printed = PRINTED_RANGE.matcher(reportedRange.strip());
+        if (!printed.matches() || Double.parseDouble(printed.group(1)) != min
+                || Double.parseDouble(printed.group(2)) != max
+                || (printed.group(3) != null && !expectedUnit.equals(normalizeLabUnit(printed.group(3))))) {
+            return Optional.empty();
+        }
+
+        if ((criticalLow != null && value < criticalLow) || (criticalHigh != null && value > criticalHigh)) {
+            return Optional.of(LabResult.Severity.CRITICAL);
+        }
+        if (value < min) return Optional.of(LabResult.Severity.LOW);
+        if (value > max) return Optional.of(LabResult.Severity.HIGH);
+        return Optional.of(LabResult.Severity.NORMAL);
+    }
+
+    private static String normalizeLabUnit(String value) {
+        return value == null ? "" : value.strip().replace('μ', 'µ');
     }
 
     // ─── Levenshtein Similarity Algorithm ───────────────────────────────────

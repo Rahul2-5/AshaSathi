@@ -52,7 +52,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     _taskSyncService = TaskSyncService();
     _connectivityService = ConnectivityService();
     _refreshConnectivityStatus();
-    _patientSyncService.refreshSyncStatus();
+    unawaited(_refreshOwnedSyncStatus());
     _loadWelcomeName();
 
     // The authenticated sync controller owns retry; Home only observes connectivity.
@@ -251,7 +251,11 @@ class _HomePageState extends ConsumerState<HomePage> {
                 child: SizedBox(
                   // The card includes up to seven lines plus the avatar and
                   // action. Leave room for larger accessibility text.
-                  height: 160 + MediaQuery.textScalerOf(context).scale(126),
+                  height: 160 +
+                      MediaQuery.textScalerOf(context).scale(126) +
+                      (ref.watch(patientListProvider.select((s) => s.fromCache))
+                          ? 48 + MediaQuery.textScalerOf(context).scale(32)
+                          : 0),
                   child: _recentPatientsList(),
                 ),
               ),
@@ -533,26 +537,33 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
+  Future<void> _refreshOwnedSyncStatus() async {
+    final token = await ref.read(loginProvider.notifier).getValidToken();
+    if (mounted) await _patientSyncService.refreshSyncStatus(token: token);
+  }
+
   Future<void> _openSyncConflicts() async {
     await Navigator.push<void>(
       context,
       MaterialPageRoute(builder: (_) => const PatientSyncConflictsPage()),
     );
     if (!mounted) return;
-    await _patientSyncService.refreshSyncStatus();
+    await _refreshOwnedSyncStatus();
     final token = await ref.read(loginProvider.notifier).getValidToken();
     if (!mounted || token == null) return;
     await ref.read(patientListProvider.notifier).loadPatients(token);
   }
 
   Future<void> _confirmSyncReset() async {
+    if (PatientSyncService.syncStatus.value.isSyncing ||
+        ref.read(dashboardBootstrapProvider).isSyncing) {
+      return;
+    }
     final didConfirm = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Clear all sync data?'),
-        content: const Text(
-          'This will delete all offline queue items, conflicts, and sync history. This action cannot be undone.',
-        ),
+        title: Text(context.l10n.tr('sync.clearDeviceTitle')),
+        content: Text(context.l10n.tr('sync.clearDeviceNotice')),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
@@ -561,19 +572,36 @@ class _HomePageState extends ConsumerState<HomePage> {
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, true),
             style: TextButton.styleFrom(foregroundColor: AppColors.danger),
-            child: Text(dialogContext.l10n.tr('common.clear')),
+            child: Text(dialogContext.l10n.tr('sync.clearDevice')),
           ),
         ],
       ),
     );
     if (!mounted || didConfirm != true) return;
-    await _patientSyncService.resetAllData();
-    await _taskSyncService.resetAllData();
-    await _patientSyncService.refreshSyncStatus();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Sync data cleared successfully.')),
-    );
+    if (PatientSyncService.syncStatus.value.isSyncing ||
+        ref.read(dashboardBootstrapProvider).isSyncing) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(context.l10n.tr('sync.syncingNow'))),
+      );
+      return;
+    }
+    final patients = ref.read(patientListProvider.notifier);
+    try {
+      await _patientSyncService.resetAllData();
+      await _taskSyncService.resetAllData();
+      await _refreshOwnedSyncStatus();
+      if (!mounted) return;
+      patients.clearRoster();
+      ref.invalidate(taskListProvider);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(context.l10n.tr('sync.deviceCleared'))),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(context.l10n.tr('sync.deviceClearFailed'))),
+      );
+    }
   }
 
   Widget _medicalVisionCard(bool isDark) {
@@ -744,10 +772,34 @@ class _HomePageState extends ConsumerState<HomePage> {
         final allEmpty = ref.watch(
           patientListProvider.select((s) => s.patients.isEmpty),
         );
+        final freshness = ref.watch(
+          patientListProvider.select((s) => (s.fromCache, s.isUnavailable)),
+        );
         final visiblePatients = ref.watch(recentPatientsProvider);
+        Future<void> refresh() =>
+            ref.read(dashboardBootstrapProvider.notifier).refreshPatients();
 
         if (loading && allEmpty) {
           return _buildRecentPatientsSkeleton();
+        }
+
+        if (allEmpty && freshness.$2) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.cloud_off_outlined),
+                  const SizedBox(height: 8),
+                  Text(context.l10n.tr('patients.refreshFailed'),
+                      textAlign: TextAlign.center),
+                  TextButton(onPressed: refresh,
+                      child: Text(context.l10n.tr('common.retry'))),
+                ],
+              ),
+            ),
+          );
         }
 
         if (allEmpty) {
@@ -772,20 +824,12 @@ class _HomePageState extends ConsumerState<HomePage> {
                   ),
                   const SizedBox(height: 14),
                   Text(
-                    'No patients yet',
+                    context.l10n.tr('home.noPatientsFound'),
+                    textAlign: TextAlign.center,
                     style: TextStyle(
                       fontWeight: FontWeight.w700,
                       fontSize: 16,
                       color: AppColors.textPrimary(context),
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    context.l10n.tr('home.noPatientsFound'),
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppColors.textSecondary(context),
                     ),
                   ),
                 ],
@@ -794,7 +838,7 @@ class _HomePageState extends ConsumerState<HomePage> {
           );
         }
 
-        return ListView.separated(
+        final cards = ListView.separated(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 16),
           itemCount: visiblePatients.length,
@@ -803,6 +847,26 @@ class _HomePageState extends ConsumerState<HomePage> {
             return _patientCard(visiblePatients[index]);
           },
         );
+        return freshness.$1
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                    child: Wrap(
+                      spacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(context.l10n.tr('patients.showingSaved')),
+                        TextButton(onPressed: loading ? null : refresh,
+                            child: Text(context.l10n.tr('common.retry'))),
+                      ],
+                    ),
+                  ),
+                  Expanded(child: cards),
+                ],
+              )
+            : cards;
       },
     );
   }
@@ -916,7 +980,12 @@ class _HomePageState extends ConsumerState<HomePage> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    "${_localizedGender(patient.gender)}  •  ${context.l10n.tr('patients.yearsShort', args: {'age': patient.age.toString()})}",
+                    [
+                      _localizedGender(patient.gender),
+                      if (patient.hasKnownAge)
+                        context.l10n.tr('patients.yearsShort',
+                            args: {'age': patient.age.toString()}),
+                    ].join('  •  '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1026,7 +1095,10 @@ class _HomePageState extends ConsumerState<HomePage> {
     if (normalized == 'female' || normalized == 'f') {
       return context.l10n.tr('patient.female');
     }
-    return context.l10n.tr('patient.other');
+    if (normalized == 'other' || normalized == 'others') {
+      return context.l10n.tr('patient.other');
+    }
+    return context.l10n.tr('patient.notRecorded');
   }
 
   Widget _languageSettingsCard() {

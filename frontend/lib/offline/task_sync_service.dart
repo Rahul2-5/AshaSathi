@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:frontend/config/app_config.dart';
 import 'package:http/http.dart' as http;
 
+import '../task/task_model.dart';
 import 'task_offline_dao.dart';
 import 'connectivity_service.dart';
 
@@ -54,10 +55,12 @@ class TaskSyncService {
         debugPrint('[TaskSync] POST ${response.statusCode}');
         if (response.statusCode == 200 || response.statusCode == 201 || response.statusCode == 204) {
           if (isCreate) {
-            final serverId = jsonDecode(response.body)["id"];
+            final row = jsonDecode(response.body);
+            final serverId = row["id"];
             await _dao.markSynced(
               localId: task.localId!,
               serverId: serverId,
+              createdDate: TaskModel.calendarDay(row["createdDate"]),
             );
             debugPrint("[TaskSync] Task ${task.localId} created with server ID: $serverId");
           } else {

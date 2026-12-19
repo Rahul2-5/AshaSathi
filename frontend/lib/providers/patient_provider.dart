@@ -2,16 +2,26 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:frontend/patient/patient_model.dart';
 import 'package:frontend/services/patient_service.dart';
 
+import 'login_provider.dart';
+
 // ==================== PATIENT STATE ====================
 class PatientListState {
   final bool loading;
   final List<Patient> patients;
   final String? error;
+  final PatientRosterSource source;
+
+  bool get isUnavailable =>
+      error != null ||
+      source == PatientRosterSource.unavailable ||
+      source == PatientRosterSource.signInRequired;
+  bool get fromCache => source == PatientRosterSource.saved;
 
   PatientListState({
     this.loading = false,
     this.patients = const [],
     this.error,
+    this.source = PatientRosterSource.server,
   });
 
   PatientListState copyWith({
@@ -23,6 +33,7 @@ class PatientListState {
       loading: loading ?? this.loading,
       patients: patients ?? this.patients,
       error: error ?? this.error,
+      source: source,
     );
   }
 }
@@ -36,17 +47,40 @@ final patientServiceProvider = Provider<PatientService>((ref) {
 class PatientListNotifier extends StateNotifier<PatientListState> {
   final PatientService patientService;
 
-  PatientListNotifier(this.patientService) : super(PatientListState());
+  PatientListNotifier(this.patientService)
+    : super(PatientListState(source: PatientRosterSource.unavailable));
+
+  int _loadRevision = 0;
+
+  void clearRoster({bool requiresSignIn = false}) {
+    _loadRevision++;
+    state = PatientListState(
+      source: requiresSignIn
+          ? PatientRosterSource.signInRequired
+          : PatientRosterSource.unavailable,
+    );
+  }
 
   // 📥 Load all patients
   Future<void> loadPatients(String token) async {
+    final revision = ++_loadRevision;
     state = state.copyWith(loading: true);
 
     try {
-      final patients = await patientService.getPatients(token);
-      state = PatientListState(loading: false, patients: patients);
-    } catch (e) {
-      state = state.copyWith(loading: false, error: e.toString());
+      final roster = await patientService.getPatients(token);
+      if (!mounted || revision != _loadRevision) return;
+      state = PatientListState(
+        patients: roster.patients,
+        source: roster.source,
+      );
+    } catch (_) {
+      if (!mounted || revision != _loadRevision) return;
+      state = PatientListState(
+        patients: state.patients,
+        source: state.patients.isEmpty
+            ? PatientRosterSource.unavailable
+            : PatientRosterSource.saved,
+      );
     }
   }
 
@@ -61,13 +95,19 @@ class PatientListNotifier extends StateNotifier<PatientListState> {
       current.insert(0, updated);
     }
 
-    state = PatientListState(loading: false, patients: current);
+    state = PatientListState(
+      patients: current,
+      source: state.isUnavailable ? PatientRosterSource.saved : state.source,
+    );
   }
 
   // ❌ Remove patient by UUID
   void removePatientByUuid(String uuid) {
     final current = state.patients.where((p) => p.uuid != uuid).toList();
-    state = PatientListState(loading: false, patients: current);
+    state = PatientListState(
+      patients: current,
+      source: state.isUnavailable ? PatientRosterSource.saved : state.source,
+    );
   }
 
   // 🗑️ Delete patient
@@ -95,7 +135,13 @@ class PatientListNotifier extends StateNotifier<PatientListState> {
 final patientListProvider =
     StateNotifierProvider<PatientListNotifier, PatientListState>((ref) {
       final patientService = ref.watch(patientServiceProvider);
-      return PatientListNotifier(patientService);
+      final notifier = PatientListNotifier(patientService);
+      ref.listen(loginProvider.select((s) => s.token), (previous, next) {
+        if (previous != null && previous != next) {
+          notifier.clearRoster(requiresSignIn: next == null);
+        }
+      });
+      return notifier;
     });
 
 // ==================== FILTERED PATIENTS PROVIDER ====================
@@ -174,7 +220,7 @@ String normalizeGender(String raw) {
   final g = raw.trim().toLowerCase();
   if (g == 'male' || g == 'm') return 'male';
   if (g == 'female' || g == 'f') return 'female';
-  return 'others';
+  return g == 'other' || g == 'others' ? 'others' : 'unknown';
 }
 
 // Normalize and order once per dataset/sort, not once per keystroke.
@@ -226,6 +272,7 @@ final searchedAndFilteredPatientsProvider = Provider.autoDispose<List<Patient>>(
     return [
       for (final entry in entries)
         if ((filter.gender == null || entry.gender == filter.gender) &&
+            (filter.ageRange == null || entry.patient.hasKnownAge) &&
             (min == null || entry.patient.age >= min) &&
             (max == null || entry.patient.age <= max) &&
             (query.isEmpty ||

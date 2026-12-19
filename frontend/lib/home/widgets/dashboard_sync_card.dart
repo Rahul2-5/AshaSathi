@@ -131,7 +131,7 @@ class DashboardSyncCard extends StatelessWidget {
                   itemBuilder: (context) => [
                     PopupMenuItem(
                       onTap: onReset,
-                      child: const Text('Clear sync data'),
+                      child: Text(l10n.tr('sync.clearDevice')),
                     ),
                   ],
                 ),

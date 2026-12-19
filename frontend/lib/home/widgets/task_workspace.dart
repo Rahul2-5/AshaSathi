@@ -41,13 +41,13 @@ class _TaskWorkspaceState extends ConsumerState<TaskWorkspaceSliver> {
     final done = all.where((task) => task.isCompleted).length;
     final displayed = switch (_queue) {
       _Queue.all => all,
-      _Queue.open => all.where((task) => !task.isCompleted).toList(),
+      _Queue.open => all.where((task) => task.isOpen).toList(),
       _Queue.done => all.where((task) => task.isCompleted).toList(),
     };
     final accent = Theme.of(context).colorScheme.primary;
     final counts = {
       _Queue.all: all.length,
-      _Queue.open: all.length - done,
+      _Queue.open: all.where((task) => task.isOpen).length,
       _Queue.done: done,
     };
     final labels = {

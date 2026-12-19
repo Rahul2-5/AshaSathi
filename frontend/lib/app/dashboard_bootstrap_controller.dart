@@ -166,7 +166,7 @@ class DashboardBootstrapNotifier
       ]);
 
       // Conflicts require review rather than automatic retries.
-      final pendingFamilies = await FamilyOfflineService().getPendingFamilies();
+      final pendingFamilies = await FamilyOfflineService().getPendingFamiliesFor(token);
       return status.totalQueueCount == 0 &&
           taskSynced &&
           pendingFamilies.isEmpty;
@@ -184,7 +184,12 @@ class DashboardBootstrapNotifier
 
   Future<void> refreshPatients() async {
     final token = await ref.read(loginProvider.notifier).getValidToken();
-    if (token == null || !mounted) return;
-    await ref.read(patientListProvider.notifier).loadPatients(token);
+    if (!mounted) return;
+    final patients = ref.read(patientListProvider.notifier);
+    if (token == null) {
+      patients.clearRoster(requiresSignIn: true);
+      return;
+    }
+    await patients.loadPatients(token);
   }
 }

@@ -18,6 +18,7 @@ import '../screens/medical_vision/medical_vision_api.dart';
 import '../screens/medical_vision/lab_result_status.dart';
 
 import 'patient_model.dart';
+import '../services/patient_service.dart';
 import 'record_components.dart';
 
 class PatientDetailPage extends ConsumerStatefulWidget {
@@ -293,7 +294,7 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
                       ),
                       Text(
                         [
-                          l10n.tr(
+                          if (_patient.hasKnownAge) l10n.tr(
                             'patients.yearsShort',
                             args: {'age': '${_patient.age}'},
                           ),
@@ -517,6 +518,13 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
               ],
             ),
 
+            if (latest.ocrNeedsReview) ...[
+              const SizedBox(height: 8),
+              Text(
+                context.l10n.tr('scan.reviewExtracted'),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
             // ── Diagnosis ─────────────────────────────────────────────────
             if (latest.diagnosis != null && latest.diagnosis!.isNotEmpty) ...[
               const SizedBox(height: 10),
@@ -786,13 +794,14 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
     final g = raw.trim().toLowerCase();
     if (g == 'male' || g == 'm') return context.l10n.tr('patient.male');
     if (g == 'female' || g == 'f') return context.l10n.tr('patient.female');
-    return context.l10n.tr('patient.other');
+    if (g == 'other' || g == 'others') return context.l10n.tr('patient.other');
+    return context.l10n.tr('patient.notRecorded');
   }
 
   Future<void> _showEditPatientDialog() async {
     final formKey = GlobalKey<FormState>();
     final nameController = TextEditingController(text: _patient.name);
-    final ageController = TextEditingController(text: _patient.age.toString());
+    final ageController = TextEditingController(text: _patient.hasKnownAge ? _patient.age.toString() : '');
     final dobController = TextEditingController(text: _patient.dateOfBirth);
     final addressController = TextEditingController(text: _patient.address);
     final phoneController = TextEditingController(text: _patient.phoneNumber);
@@ -938,7 +947,7 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
                             decoration: sheetFieldDecoration('Age'),
                             validator: (v) {
                               final age = int.tryParse((v ?? '').trim());
-                              if (age == null || age < 1 || age > 130) {
+                              if (age == null || age < 0 || age > 130) {
                                 return 'Invalid age';
                               }
                               return null;
@@ -954,7 +963,9 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
                               for (final gender in genderOptions)
                                 DropdownMenuItem(
                                   value: gender,
-                                  child: Text(gender),
+                                  child: Text(gender.isEmpty
+                                      ? context.l10n.tr('patient.notRecorded')
+                                      : gender),
                                 ),
                             ],
                             onChanged: (v) {
@@ -1078,8 +1089,15 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
     var updatedOnline = false;
 
     try {
-      if (token != null &&
-          _patient.id != null &&
+      if (token == null ||
+          !await PatientService().authorizePatientMutation(_patient, token)) {
+        if (mounted) {
+          AppSnackbar.error(context,
+              message: context.l10n.tr('patient.draftNotVerified'));
+        }
+        return;
+      }
+      if (_patient.id != null &&
           await connectivity.isOnline()) {
         final res = await http.put(
           Uri.parse('$baseUrl/api/patients/${_patient.id}'),
@@ -1125,7 +1143,7 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
         markPending: !updatedOnline,
         serverId: _patient.id,
       );
-      await PatientSyncService().refreshSyncStatus();
+      await PatientSyncService().refreshSyncStatus(token: token);
 
       if (!mounted) return;
       setState(() {
@@ -1277,6 +1295,15 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
     final connectivity = ConnectivityService();
     final patientNotifier = ref.read(patientListProvider.notifier);
 
+    if (token == null ||
+        !await PatientService().authorizePatientMutation(_patient, token)) {
+      if (context.mounted) {
+        AppSnackbar.error(context,
+            message: context.l10n.tr('patient.draftNotVerified'));
+      }
+      return false;
+    }
+
     debugPrint(
       "Delete patient: id=${_patient.id}, uuid=${_patient.uuid}, online=${await connectivity.isOnline()}",
     );
@@ -1284,7 +1311,7 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
     // OFFLINE OR NOT YET SYNCED
     if (!await connectivity.isOnline() || _patient.id == null) {
       await dao.markDeletedByUuid(_patient.uuid);
-      await PatientSyncService().refreshSyncStatus();
+      await PatientSyncService().refreshSyncStatus(token: token);
 
       if (!context.mounted) return false;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1298,8 +1325,6 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
       final url = "$baseUrl/api/patients/${_patient.id}";
       debugPrint("Attempting DELETE: $url");
       debugPrint("Patient ID: ${_patient.id}");
-      if (token == null || token.isEmpty) return false;
-
       final res = await http.delete(
         Uri.parse(url),
         headers: {"Authorization": "Bearer $token"},
@@ -1320,7 +1345,7 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
         }
         // Hard delete from offline storage
         await dao.hardDeleteByUuid(_patient.uuid);
-        await PatientSyncService().refreshSyncStatus();
+        await PatientSyncService().refreshSyncStatus(token: token);
         patientNotifier.removePatientByUuid(_patient.uuid);
 
         if (!context.mounted) return false;
@@ -1335,7 +1360,7 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
         debugPrint("Delete failed with status: ${res.statusCode}");
         // Delete failed, try offline
         await dao.markDeletedByUuid(_patient.uuid);
-        await PatientSyncService().refreshSyncStatus();
+        await PatientSyncService().refreshSyncStatus(token: token);
         patientNotifier.removePatientByUuid(_patient.uuid);
 
         if (!context.mounted) return false;
@@ -1356,7 +1381,7 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
       debugPrint("Stack trace: $stackTrace");
       // fallback to offline delete
       await dao.markDeletedByUuid(_patient.uuid);
-      await PatientSyncService().refreshSyncStatus();
+      await PatientSyncService().refreshSyncStatus(token: token);
       patientNotifier.removePatientByUuid(_patient.uuid);
 
       if (!context.mounted) return false;

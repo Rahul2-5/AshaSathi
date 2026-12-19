@@ -27,10 +27,10 @@ class _Service extends Fake implements PatientService {
   int calls = 0;
 
   @override
-  Future<List<Patient>> getPatients(String token) async {
+  Future<PatientRoster> getPatients(String token) async {
     calls++;
     if (fail) throw StateError('private server details');
-    return records;
+    return PatientRoster(records);
   }
 }
 

@@ -16,6 +16,7 @@ import 'package:frontend/providers/login_provider.dart';
 import 'package:frontend/screens/medical_vision/patient_assign_sheet.dart';
 
 import 'lab_result_status.dart';
+import 'medical_vision_api.dart';
 // ─── Models ──────────────────────────────────────────────────────────────────
 
 class MedicalMedicine {
@@ -72,6 +73,8 @@ class MedicalDocumentResult {
   final String? documentType, diagnosis, doctorName, hospitalName;
   final String? followUpDate, aiSummary, ashaActions, rawText;
   final double? ocrConfidence;
+  final Object? ocrReviewRequired;
+  bool get ocrNeedsReview => needsOcrReview(ocrConfidence, ocrReviewRequired);
   final List<MedicalMedicine> medicines;
   final List<MedicalLabResult> labResults;
 
@@ -87,6 +90,7 @@ class MedicalDocumentResult {
     this.ashaActions,
     this.rawText,
     this.ocrConfidence,
+    this.ocrReviewRequired,
     required this.medicines,
     required this.labResults,
   });
@@ -103,7 +107,8 @@ class MedicalDocumentResult {
         aiSummary: j['aiSummary'],
         ashaActions: j['ashaActions'],
         rawText: j['rawText'],
-        ocrConfidence: (j['ocrConfidence'] as num?)?.toDouble(),
+        ocrConfidence: parseOcrConfidence(j['ocrConfidence']),
+        ocrReviewRequired: j['ocrReviewRequired'],
         medicines: (j['medicines'] as List? ?? [])
             .map((m) => MedicalMedicine.fromJson(m))
             .toList(),
@@ -199,7 +204,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen> {
       // 1. Upload
       final uploadUri = Uri.parse('$baseUrl/api/medical-documents/upload');
       final req = http.MultipartRequest('POST', uploadUri)
-        ..headers['Authorization'] = 'Bearer $token'
+        ..headers.addAll(medicalDocumentHeaders(token))
         ..files.add(await http.MultipartFile.fromPath(
           'file',
           _selectedImage!.path,
@@ -225,7 +230,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen> {
       // 2. Trigger processing
       final processUri = Uri.parse('$baseUrl/api/medical-documents/$docId/process');
       await http
-          .post(processUri, headers: {'Authorization': 'Bearer $token'})
+          .post(processUri, headers: medicalDocumentHeaders(token))
           .timeout(const Duration(seconds: 10));
 
       // 3. Start polling
@@ -269,7 +274,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen> {
         final resp = await http
             .get(
               Uri.parse('$baseUrl/api/medical-documents/$docId'),
-              headers: {'Authorization': 'Bearer $token'},
+              headers: medicalDocumentHeaders(token),
             )
             .timeout(const Duration(seconds: 8));
 
@@ -335,7 +340,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen> {
                 SliverToBoxAdapter(child: _buildScanError()),
               if (_result != null) ...[
                 SliverToBoxAdapter(child: _buildConfidenceBadge(isDark)),
-                if ((_result?.ocrConfidence ?? 1.0) < 0.75)
+                if (_result!.ocrNeedsReview)
                   SliverToBoxAdapter(child: _buildLowConfidenceWarning(isDark)),
                 if (_hasCriticalLabs)
                   SliverToBoxAdapter(child: _buildCriticalAlertBanner(isDark)),
@@ -672,19 +677,22 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen> {
   // ─── OCR Confidence Badge ─────────────────────────────────────────────────
 
   Widget _buildConfidenceBadge(bool isDark) {
-    final conf = _result?.ocrConfidence ?? 0;
-    final confPercent = (conf * 100).toStringAsFixed(1);
+    final conf = _result?.ocrConfidence;
+    final needsReview = _result!.ocrNeedsReview;
+    final confidenceText = conf == null
+        ? context.l10n.tr('scan.noConfidence')
+        : 'OCR: ${(conf * 100).toStringAsFixed(1)}%';
     Color confColor;
     String confLabel;
-    if (conf >= 0.90) {
+    if (needsReview || conf == null) {
+      confColor = const Color(0xFFF59E0B);
+      confLabel = context.l10n.tr('scan.reviewRequired');
+    } else if (conf >= 0.90) {
       confColor = const Color(0xFF22C55E);
       confLabel = 'High Confidence';
-    } else if (conf >= 0.75) {
+    } else {
       confColor = const Color(0xFFF59E0B);
       confLabel = 'Medium Confidence';
-    } else {
-      confColor = const Color(0xFFEF4444);
-      confLabel = 'Review Required';
     }
 
     return Padding(
@@ -693,16 +701,17 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen> {
         padding: const EdgeInsets.all(14),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: confColor.withValues(alpha: 0.4)),
-        child: Row(
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Icon(Icons.analytics_outlined, color: confColor, size: 20),
-            const SizedBox(width: 10),
-            Text('OCR Confidence: $confPercent%',
+            Text(confidenceText,
                 style: TextStyle(
                     fontWeight: FontWeight.w700,
                     color: confColor,
                     fontFeatures: [const FontFeature.tabularFigures()])),
-            const Spacer(),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
@@ -747,7 +756,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen> {
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                'Low confidence scan — please review all extracted data carefully before saving.',
+                context.l10n.tr('scan.reviewExtracted'),
                 style: TextStyle(
                   fontSize: 13,
                   height: 1.4,
@@ -1286,7 +1295,7 @@ class _MedicalDocumentScreenState extends ConsumerState<MedicalDocumentScreen> {
     required bool isDark,
     double? confidence,
   }) {
-    final isLowConf = (confidence ?? 1.0) < 0.75;
+    final isLowConf = needsOcrReview(confidence, _result?.ocrReviewRequired);
     return TextField(
       controller: controller,
       style: TextStyle(

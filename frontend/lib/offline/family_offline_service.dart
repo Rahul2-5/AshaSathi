@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'app_database_offline.dart';
+import 'draft_session_provenance.dart';
 
 class FamilyOfflineService {
   /// Stores a family registration until the backend acknowledges it and
@@ -10,6 +11,7 @@ class FamilyOfflineService {
   Future<int> saveFamilyOffline({
     required Map<String, dynamic> familyInfo,
     required List<Map<String, dynamic>> patients,
+    String? token,
   }) async {
     final db = await AppDatabaseOffline().database;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -27,6 +29,13 @@ class FamilyOfflineService {
       'syncAttempts': 0,
       'lastError': null,
     });
+    if (token != null &&
+        !await DraftSessionProvenance.record(
+          token,
+          DraftSessionProvenance.familyKey(localId),
+        )) {
+      throw StateError('Could not record this family registration session.');
+    }
     debugPrint('[FamilyOfflineService] Saved family offline in SQLite');
     return localId;
   }
@@ -39,7 +48,8 @@ class FamilyOfflineService {
     );
 
     return rows.map((row) {
-      final payload = jsonDecode(row['payload'] as String) as Map<String, dynamic>;
+      final payload =
+          jsonDecode(row['payload'] as String) as Map<String, dynamic>;
       payload['localId'] = row['localId'];
       payload['syncAttempts'] = row['syncAttempts'];
       payload['lastError'] = row['lastError'];
@@ -47,12 +57,31 @@ class FamilyOfflineService {
     }).toList();
   }
 
-  Future<void> replacePendingFamilies(List<Map<String, dynamic>> families) async {
+  Future<List<Map<String, dynamic>>> getPendingFamiliesFor(String token) async {
+    final families = await getPendingFamilies();
+    final result = <Map<String, dynamic>>[];
+    for (final family in families) {
+      final id = family['localId'];
+      if (id is int &&
+          await DraftSessionProvenance.owns(
+            token,
+            DraftSessionProvenance.familyKey(id),
+          )) {
+        result.add(family);
+      }
+    }
+    return result;
+  }
+
+  Future<void> replacePendingFamilies(
+    List<Map<String, dynamic>> families,
+  ) async {
     final db = await AppDatabaseOffline().database;
     await db.transaction((txn) async {
       await txn.delete(AppDatabaseOffline.pendingFamilyTable);
       for (final family in families) {
-        final createdAt = (family['createdAt'] as num?)?.toInt() ??
+        final createdAt =
+            (family['createdAt'] as num?)?.toInt() ??
             DateTime.now().millisecondsSinceEpoch;
         await txn.insert(AppDatabaseOffline.pendingFamilyTable, {
           'payload': jsonEncode({
@@ -100,7 +129,8 @@ class FamilyOfflineService {
 
     final row = rows[index];
     final attempts = ((row['syncAttempts'] as num?)?.toInt() ?? 0) + 1;
-    final payload = jsonDecode(row['payload'] as String) as Map<String, dynamic>;
+    final payload =
+        jsonDecode(row['payload'] as String) as Map<String, dynamic>;
     payload['lastError'] = error;
     payload['syncAttempts'] = attempts;
 
