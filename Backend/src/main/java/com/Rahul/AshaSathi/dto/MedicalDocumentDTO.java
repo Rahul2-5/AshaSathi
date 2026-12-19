@@ -55,6 +55,7 @@ public class MedicalDocumentDTO {
         private String ashaActions;
         private String processingStatus;
         private Double ocrConfidence;
+        private Boolean ocrReviewRequired;
         private String createdAt;
         private List<MedicineDTO> medicines;
         private List<LabResultDTO> labResults;
@@ -67,6 +68,8 @@ public class MedicalDocumentDTO {
 
         @JsonProperty("raw_text")
         private String rawText;
+
+        private Double confidence;
 
         private List<SegmentDTO> segments;
 

@@ -1,4 +1,22 @@
-enum TaskStatus { urgent, pending, inProgress, completed }
+enum TaskStatus {
+  urgent('URGENT'),
+  pending('PENDING'),
+  inProgress('IN_PROGRESS'),
+  completed('COMPLETED'),
+  unknown('UNKNOWN');
+
+  const TaskStatus(this.code);
+  final String code;
+
+  static TaskStatus parse(Object? value) =>
+      values
+          .where(
+            (s) =>
+                s.code == (value is String ? value.trim().toUpperCase() : null),
+          )
+          .firstOrNull ??
+      unknown;
+}
 
 class TaskModel {
   final int? id;
@@ -6,6 +24,7 @@ class TaskModel {
   final String title;
   final String description;
   final TaskStatus status;
+  final String? createdDate;
 
   TaskModel({
     this.id,
@@ -13,57 +32,55 @@ class TaskModel {
     required this.title,
     required this.description,
     required this.status,
+    this.createdDate,
   });
 
-  // ---------- FROM BACKEND ----------
+  // Java returns a LocalDate. Keep that calendar day, without a timezone
+  // conversion; older cached rows may have a local ISO timestamp instead.
+  static String? calendarDay(Object? input) {
+    if (input is! String) return null;
+    final text = input.trim();
+    final match = RegExp(r'^(\d{4}-\d{2}-\d{2})(?:$|[T ])').firstMatch(text);
+    if (match == null) return null;
+    final day = match.group(1)!;
+    final parsed = DateTime.tryParse(day);
+    return parsed != null && parsed.toIso8601String().startsWith(day)
+        ? day
+        : null;
+  }
+
   factory TaskModel.fromJson(Map<String, dynamic> json) {
+    final raw = json['id'];
+    final id = raw is int
+        ? raw
+        : raw is String
+        ? int.tryParse(raw.trim())
+        : null;
+    if (id == null || id <= 0) {
+      throw const FormatException('Server task has no usable ID');
+    }
+    final clientId = json['uuid'];
     return TaskModel(
-      id: json['id'],
-      uuid: json['uuid'] ?? json['id'].toString(), // Fallback to id if uuid missing
-      title: json['title'],
-      description: json['description'],
-      status: _fromBackendStatus(json['status']),
+      id: id,
+      uuid: clientId is String && clientId.trim().isNotEmpty
+          ? clientId.trim()
+          : id.toString(),
+      title: json['title'] is String ? json['title'] as String : '',
+      description: json['description'] is String
+          ? json['description'] as String
+          : '',
+      status: TaskStatus.parse(json['status']),
+      createdDate: calendarDay(json['createdDate']),
     );
   }
 
-  // ---------- TO BACKEND ----------
   Map<String, dynamic> toJson() {
-    return {
-      "title": title,
-      "description": description,
-      "status": _toBackendStatus(status),
-    };
-  }
-
-  // 🔥 ENUM → BACKEND STRING (FIXED)
-  static String _toBackendStatus(TaskStatus status) {
-    switch (status) {
-      case TaskStatus.urgent:
-        return "URGENT";
-      case TaskStatus.pending:
-        return "PENDING";
-      case TaskStatus.inProgress:
-        return "IN_PROGRESS"; // ✅ IMPORTANT FIX
-      case TaskStatus.completed:
-        return "COMPLETED";
+    if (status == TaskStatus.unknown) {
+      throw StateError('Choose a known task status before saving.');
     }
+    return {'title': title, 'description': description, 'status': status.code};
   }
 
-  // 🔥 BACKEND STRING → ENUM (ALREADY CORRECT)
-  static TaskStatus _fromBackendStatus(String value) {
-    switch (value) {
-      case "URGENT":
-        return TaskStatus.urgent;
-      case "IN_PROGRESS":
-        return TaskStatus.inProgress;
-      case "COMPLETED":
-        return TaskStatus.completed;
-      case "PENDING":
-      default:
-        return TaskStatus.pending;
-    }
-  }
-
-  // Convenience getters
   bool get isCompleted => status == TaskStatus.completed;
+  bool get isOpen => !isCompleted && status != TaskStatus.unknown;
 }

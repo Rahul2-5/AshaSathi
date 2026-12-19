@@ -8,7 +8,6 @@ import '../localization/app_localizations.dart';
 import '../providers/login_provider.dart';
 import '../providers/patient_provider.dart';
 import '../widgets/centered_button_label.dart';
-import 'patient_offline_dao.dart';
 import 'patient_offline_entity.dart';
 import 'patient_sync_service.dart';
 
@@ -27,27 +26,26 @@ class _StoredPatientConflicts implements PatientConflictRepository {
   _StoredPatientConflicts(this._ref);
 
   final Ref _ref;
-  final _dao = PatientOfflineDao();
   final _sync = PatientSyncService();
 
   @override
-  Future<List<PatientOfflineEntity>> load() => _dao.getConflicts();
+  Future<List<PatientOfflineEntity>> load() async {
+    final token = await _ref.read(loginProvider.notifier).getValidToken();
+    return token == null ? [] : _sync.getOwnedConflicts(token);
+  }
 
   @override
   Future<void> resolve(int localId, PatientConflictVersion version) async {
     final login = _ref.read(loginProvider.notifier);
     final patients = _ref.read(patientListProvider.notifier);
+    final token = await login.getValidToken();
+    if (token == null || token.isEmpty) throw StateError('Session required');
     if (version == PatientConflictVersion.device) {
-      final token = await login.getValidToken();
-      if (token == null || token.isEmpty) throw StateError('Session required');
       await _sync.resolveConflictKeepLocal(localId: localId, token: token);
       await patients.loadPatients(token);
     } else {
-      await _sync.resolveConflictKeepServer(localId: localId);
-      final token = await login.getValidToken();
-      if (token != null && token.isNotEmpty) {
-        await patients.loadPatients(token);
-      }
+      await _sync.resolveConflictKeepServer(localId: localId, token: token);
+      await patients.loadPatients(token);
     }
   }
 }
@@ -313,7 +311,11 @@ class _ConflictCard extends StatelessWidget {
               '${remote['patientName'] ?? remote['name'] ?? ''}',
             ),
             ('patient.gender', conflict.gender, '${remote['gender'] ?? ''}'),
-            ('patient.age', '${conflict.age}', '${remote['age'] ?? ''}'),
+            (
+              'patient.age',
+              conflict.age < 0 ? '' : '${conflict.age}',
+              '${remote['age'] ?? ''}',
+            ),
             (
               'patient.dateOfBirth',
               conflict.dateOfBirth,

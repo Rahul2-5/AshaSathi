@@ -25,13 +25,12 @@ class FamilySyncService {
       return 0;
     }
 
-    final pending = await _offlineService.getPendingFamilies();
+    final pending = await _offlineService.getPendingFamiliesFor(token);
     if (pending.isEmpty) return 0;
 
     var successCount = 0;
-    final remaining = <Map<String, dynamic>>[];
-
     for (final family in pending) {
+      final localId = family['localId'] as int;
       try {
         final response = await http
             .post(
@@ -47,32 +46,23 @@ class FamilySyncService {
             )
             .timeout(const Duration(seconds: 30));
 
-        if (response.statusCode == 200 || response.statusCode == 201) {
-          final members = (family['patients'] as List<dynamic>? ?? const [])
-              .whereType<Map>()
-              .map((member) => Map<String, dynamic>.from(member))
-              .toList();
-          await _patientOfflineDao.markFamilyMembersSynced(members);
-          successCount++;
-          continue;
-        }
-
-        remaining.add({
-          ...family,
-          'lastError': 'HTTP ${response.statusCode}',
-          'syncAttempts': ((family['syncAttempts'] as num?)?.toInt() ?? 0) + 1,
-        });
-      } catch (e) {
-        remaining.add({
-          ...family,
-          'lastError': e.toString(),
-          'syncAttempts': ((family['syncAttempts'] as num?)?.toInt() ?? 0) + 1,
-        });
+        if (response.statusCode != 200 && response.statusCode != 201) continue;
+        final members = (family['patients'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((member) => Map<String, dynamic>.from(member))
+            .where(
+              (member) =>
+                  (member['clientTempId'] as String?)?.isNotEmpty == true,
+            )
+            .toList();
+        // Never reconcile by a name/date match against another session's
+        // rows. Acknowledge this queue row only, without replacing the table.
+        await _patientOfflineDao.markFamilyMembersSynced(members);
+        await _offlineService.deletePendingFamily(localId);
+        successCount++;
+      } catch (_) {
+        // Retain only this failed draft. The existing reconnect loop retries.
       }
-    }
-
-    if (successCount > 0) {
-      await _offlineService.replacePendingFamilies(remaining);
     }
 
     return successCount;

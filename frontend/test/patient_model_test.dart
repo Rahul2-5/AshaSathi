@@ -738,6 +738,29 @@ void main() {
 
     /// ==================== JSON PARSING ====================
     group('JSON Parsing and Serialization', () {
+      test('incomplete identifiable records retain missing age, ISO revision and blank optional fields', () {
+        final patient = Patient.fromJson({
+          'id': '17', 'clientTempId': 'local-fixture-17', 'patientName':'Fixture',
+          'updatedAt':'2026-12-17T10:30:00+05:30',
+          'age': null, 'gender': null, 'phoneNumber': null, 'address': null, 'dateOfBirth': null,
+        });
+        expect(patient.id, 17);
+        expect(patient.uuid, 'local-fixture-17');
+        expect(patient.hasKnownAge, isFalse);
+        expect(patient.updatedAt, DateTime.utc(2026, 12, 17, 5).millisecondsSinceEpoch);
+        expect([patient.gender, patient.phoneNumber, patient.address, patient.dateOfBirth], everyElement(''));
+        expect(Patient.fromJson({'id':18,'patientName':'Fixture','age':'0'}).hasKnownAge, isTrue);
+      });
+
+      test('offline fields retain identity and do not fabricate a newborn or timestamp', () {
+        final patient = Patient.fromOffline({'uuid':'local-f','name':'Fixture','declinedHealthInfo':1,
+        'age':Patient.unknownAge,'updatedAt':'invalid'});
+        expect(patient.id, isNull);
+        expect(patient.updatedAt, isNull);
+        expect(patient.hasKnownAge, isFalse);
+        expect(patient.declinedHealthInfo, isTrue);
+        expect(() => Patient.fromJson({'id':'n/a','patientName':'Fixture'}), throwsFormatException);
+      });
       test('Parse basic JSON from backend', () {
         final json = {
           'id': 1,
@@ -1095,7 +1118,7 @@ void main() {
           () {
             Patient.fromJson(json);
           },
-          throwsA(isA<Error>()),
+          throwsFormatException,
         );
       });
     });

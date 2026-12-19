@@ -293,8 +293,11 @@ class _PatientAssignSheetState extends ConsumerState<_PatientAssignSheet> {
           style: const TextStyle(fontWeight: FontWeight.w600),
         ),
         subtitle: Text(
-          '${p.gender}, ${p.age} yrs'
-          '${p.phoneNumber.isNotEmpty ? ' · ${p.phoneNumber}' : ''}',
+          [
+            if (p.gender.isNotEmpty) p.gender,
+            if (p.hasKnownAge) '${p.age} yrs',
+            if (p.phoneNumber.isNotEmpty) p.phoneNumber,
+          ].join(' · '),
         ),
         trailing: const Icon(Icons.chevron_right_rounded),
       ),

@@ -13,20 +13,14 @@ import java.util.Optional;
 
 @Repository
 public interface MedicalDocumentRepository extends JpaRepository<MedicalDocument, Long> {
-    List<MedicalDocument> findByPatientId(Long patientId);
-    List<MedicalDocument> findByProcessingStatus(MedicalDocument.ProcessingStatus status);
-    List<MedicalDocument> findAllByOrderByCreatedAtDesc();
-
-    // Ownership-scoped variants. Rows with a NULL owner are legacy data created
-    // before ownership existed and remain visible to every authenticated user;
-    // backfill owner_email to tighten this fully.
-    @Query("SELECT d FROM MedicalDocument d WHERE d.id = :id AND (d.ownerEmail = :owner OR d.ownerEmail IS NULL)")
+    // Rows with no known owner stay intact but are not exposed to callers.
+    @Query("SELECT d FROM MedicalDocument d WHERE d.id = :id AND d.ownerEmail = :owner")
     Optional<MedicalDocument> findByIdOwned(@Param("id") Long id, @Param("owner") String owner);
 
-    @Query("SELECT d FROM MedicalDocument d WHERE d.ownerEmail = :owner OR d.ownerEmail IS NULL ORDER BY d.createdAt DESC")
+    @Query("SELECT d FROM MedicalDocument d WHERE d.ownerEmail = :owner ORDER BY d.createdAt DESC, d.id DESC")
     List<MedicalDocument> findAllOwned(@Param("owner") String owner);
 
-    @Query("SELECT d FROM MedicalDocument d WHERE d.patientId = :patientId AND (d.ownerEmail = :owner OR d.ownerEmail IS NULL)")
+    @Query("SELECT d FROM MedicalDocument d WHERE d.patientId = :patientId AND d.ownerEmail = :owner ORDER BY d.createdAt DESC, d.id DESC")
     List<MedicalDocument> findByPatientIdOwned(@Param("patientId") Long patientId, @Param("owner") String owner);
 
     @Modifying

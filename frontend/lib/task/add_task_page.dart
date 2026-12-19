@@ -98,7 +98,12 @@ class _AddTaskPageState extends ConsumerState<AddTaskPage> {
       _titleFocus.requestFocus();
       return;
     }
+    if (_status == TaskStatus.unknown) {
+      setState(() => _errorKey = 'task.chooseStatus');
+      return;
+    }
     final task = TaskModel(
+      createdDate: widget.initialTask?.createdDate,
       id: widget.initialTask?.id,
       uuid: _uuid,
       title: _title.text.trim(),

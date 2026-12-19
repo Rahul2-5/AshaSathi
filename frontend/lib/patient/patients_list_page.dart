@@ -106,7 +106,7 @@ class _PatientsListPageState extends ConsumerState<PatientsListPage> {
     final filtered = filter.gender != null || filter.ageRange != null;
     final searching = filtered || query.trim().isNotEmpty;
     final busy = _checkingSession || state.loading;
-    final failed = !busy && (state.error != null || _sessionFailed);
+    final failed = !busy && (state.isUnavailable || state.fromCache || _sessionFailed);
     final dark = Theme.of(context).brightness == Brightness.dark;
     final background = dark ? AppColors.darkBg1 : AppColors.lightBg1;
 
@@ -242,7 +242,9 @@ class _PatientsListPageState extends ConsumerState<PatientsListPage> {
                                 if (failed)
                                   _Notice(
                                     icon: Icons.cloud_off_rounded,
-                                    message: l10n.tr('patients.refreshFailed'),
+                                    message: l10n.tr(state.fromCache && !_sessionFailed
+                                        ? 'patients.showingSaved'
+                                        : 'patients.refreshFailed'),
                                     label: l10n.tr('common.retry'),
                                     onPressed: _refreshPatients,
                                   ),
@@ -506,11 +508,11 @@ class _PatientRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final scheme = Theme.of(context).colorScheme;
-    final age = l10n.tr(
-      'patients.yearsShort',
-      args: {'age': patient.age.toString()},
-    );
-    final gender = l10n.tr(_genderLabels[normalizeGender(patient.gender)]!);
+    final age = patient.hasKnownAge
+        ? l10n.tr('patients.yearsShort', args: {'age': patient.age.toString()})
+        : null;
+    final gender = l10n.tr(_genderLabels[normalizeGender(patient.gender)]
+        ?? 'patient.notRecorded');
     final conditions = recordConditions(context, patient);
     final phone = patient.phoneNumber.trim();
     final radius = BorderRadius.circular(18);
@@ -551,7 +553,7 @@ class _PatientRow extends StatelessWidget {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              '$age  ·  $gender',
+                              [if (age != null) age, gender].join('  ·  '),
                               style: TextStyle(
                                 fontSize: 14,
                                 color: scheme.onSurfaceVariant,

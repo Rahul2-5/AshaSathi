@@ -13,8 +13,10 @@ import 'package:http/testing.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class FixtureConnectivity extends ConnectivityService {
+  FixtureConnectivity([this.online = true]);
+  final bool online;
   @override
-  Future<bool> isOnline() async => true;
+  Future<bool> isOnline() async => online;
 }
 
 TaskOfflineEntity fixture(int serverId, String uuid) => TaskOfflineEntity(
@@ -40,6 +42,7 @@ void main() {
   final service = TaskService(
     baseUrl: 'https://task-fixture.invalid/api/tasks',
     connectivity: FixtureConnectivity(),
+    now: () => DateTime(2026, 12, 17, 12),
   );
 
   setUpAll(() async {
@@ -129,6 +132,151 @@ void main() {
       expect(tasks.single.title, 'Remote fixture 1');
       expect(tasks.single.uuid, 'local-1');
       expect(await dao.getPendingOrUpdated(), isEmpty);
+    },
+  );
+
+  test(
+    'offline Today and failed network reads use the original calendar day, not last edit',
+    () async {
+      for (final date in [
+        '2026-12-16',
+        '2026-12-17T02:30:00.000',
+        '2026-12-18',
+        '',
+      ]) {
+        await dao.insert(
+          TaskOfflineEntity(
+            uuid: 'day-$date',
+            title: 'Fixture',
+            status: 'PENDING',
+            createdDate: date,
+          ),
+        );
+      }
+      await dao.insert(
+        TaskOfflineEntity(
+          uuid: 'deleted',
+          title: 'Fixture',
+          status: 'PENDING',
+          createdDate: '2026-12-17',
+        ),
+      );
+      await dao.markDeletedByUuid('deleted');
+      final offline = TaskService(
+        connectivity: FixtureConnectivity(false),
+        now: () => DateTime(2026, 12, 17),
+      );
+      Future<void> expectToday(Future<List<TaskModel>> response) async {
+        expect((await response).map((x) => x.uuid), [
+          'day-2026-12-17T02:30:00.000',
+        ]);
+      }
+
+      await expectToday(offline.fetchTodayTasks('fixture'));
+      await expectToday(
+        http.runWithClient(
+          () => service.fetchTodayTasks('fixture'),
+          () => MockClient((_) async => http.Response('', 503)),
+        ),
+      );
+      await expectToday(
+        http.runWithClient(
+          () => service.fetchTodayTasks('fixture'),
+          () =>
+              MockClient((_) async => throw const SocketException('synthetic')),
+        ),
+      );
+      await expectToday(
+        http.runWithClient(
+          () => service.fetchTodayTasks('fixture'),
+          () => MockClient((_) async => http.Response('[]', 200)),
+        ),
+      );
+      expect(
+        await dao.getPendingOrUpdated(),
+        hasLength(4),
+      ); // Older pending work still syncs.
+    },
+  );
+
+  test(
+    'Today preserves server date, nullable fields and valid sibling rows',
+    () async {
+      final result = await http.runWithClient(
+        () => service.fetchTodayTasks('fixture'),
+        () => MockClient(
+          (_) async => http.Response(
+            jsonEncode([
+              null,
+              {'id': 'not-an-id', 'title': 'Bad identity'},
+              {
+                'id': '7',
+                'title': null,
+                'description': null,
+                'status': null,
+                'createdDate': '2026-12-16',
+              },
+              {
+                'id': 8,
+                'title': 'Fixture',
+                'status': 'IN_PROGRESS',
+                'createdDate': '2026-12-17',
+              },
+            ]),
+            200,
+          ),
+        ),
+      );
+      expect(result.map((x) => x.id), unorderedEquals([7, 8]));
+      final incomplete = result.singleWhere((x) => x.id == 7);
+      expect(incomplete.createdDate, '2026-12-16');
+      expect(incomplete.status, TaskStatus.unknown);
+      expect(incomplete.isOpen, isFalse);
+      expect(incomplete.isCompleted, isFalse);
+      expect(incomplete.description, isEmpty);
+      expect(incomplete.title, isEmpty);
+      expect(incomplete.toJson, throwsStateError);
+      expect(
+        result.singleWhere((x) => x.id == 8).status,
+        TaskStatus.inProgress,
+      );
+      final offline = TaskService(
+        connectivity: FixtureConnectivity(false),
+        now: () => DateTime(2026, 12, 17),
+      );
+      expect((await offline.fetchTodayTasks('fixture')).map((x) => x.id), [8]);
+    },
+  );
+
+  test(
+    'edit without a returned creation date does not promote an older task',
+    () async {
+      await dao.upsertSynced(
+        TaskOfflineEntity(
+          uuid: 'prior',
+          serverId: 4,
+          title: 'Fixture',
+          status: 'PENDING',
+          createdDate: '2026-12-16',
+        ),
+      );
+      await http.runWithClient(
+        () => service.updateTask(
+          TaskModel(
+            id: 4,
+            uuid: 'prior',
+            title: 'Changed',
+            description: '',
+            status: TaskStatus.completed,
+          ),
+          'fixture',
+        ),
+        () => MockClient((_) async => http.Response('', 204)),
+      );
+      final row = (await dao.getAllActive()).single;
+      expect(row.createdDate, '2026-12-16');
+      expect(row.status, 'COMPLETED');
+      expect(await dao.getAllActive(calendarDay: '2026-12-17'), isEmpty);
     },
   );
 }

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/offline/connectivity_service.dart';
+import 'package:frontend/offline/draft_session_provenance.dart';
 import 'package:frontend/offline/patient_offline_dao.dart';
 import 'package:frontend/offline/patient_offline_entity.dart';
 import 'package:frontend/offline/patient_sync_service.dart';
@@ -62,6 +63,16 @@ void main() {
   late Directory isolated;
   late PatientOfflineDao dao;
   late TestConnectivity connectivity;
+  const token = 'synthetic-token';
+  Future<void> recordWriter(String uuid) async {
+    expect(
+      await DraftSessionProvenance.record(
+        token,
+        DraftSessionProvenance.patientKey(uuid),
+      ),
+      isTrue,
+    );
+  }
 
   setUpAll(() async {
     sqfliteFfiInit();
@@ -75,6 +86,7 @@ void main() {
   });
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
     connectivity = TestConnectivity();
     await PatientSyncService(
       dao: dao,
@@ -90,6 +102,7 @@ void main() {
     'flushes persisted edits on reconnect and stores the success time',
     () async {
       await dao.upsertSynced(fixture());
+      await recordWriter('fixture-uuid');
       await dao.updateDescriptionByUuid(
         uuid: 'fixture-uuid',
         description: 'Offline draft',
@@ -101,7 +114,9 @@ void main() {
         expect(request.headers['Authorization'], 'Bearer synthetic-token');
         expect(request.url.path, startsWith('/api/patients'));
         if (request.method == 'GET') {
-          return http.Response(jsonEncode([serverRecord]), 200);
+          final rosterRow = Map<String, dynamic>.of(serverRecord);
+          rosterRow['clientTempId'] = rosterRow.remove('uuid');
+          return http.Response(jsonEncode([rosterRow]), 200);
         }
         expect(jsonDecode(request.body)['description'], 'Offline draft');
         expect(request.url.path, '/api/patients/42');
@@ -130,6 +145,7 @@ void main() {
 
   test('remote divergence stores both versions and does not PUT', () async {
     await dao.upsertSynced(fixture());
+    await recordWriter('fixture-uuid');
     await dao.updateDescriptionByUuid(
       uuid: 'fixture-uuid',
       description: 'Offline draft',
@@ -169,6 +185,7 @@ void main() {
     'refresh does not revive a deleted row or clear a pending row',
     () async {
       await dao.upsertSynced(fixture());
+      await recordWriter('fixture-uuid');
       await dao.updateDescriptionByUuid(
         uuid: 'fixture-uuid',
         description: 'Offline draft',
@@ -188,6 +205,7 @@ void main() {
     'a shared phone and date do not attach a new patient to a different UUID',
     () async {
       await dao.upsert(fixture(serverId: null, uuid: 'different-fixture'));
+      await recordWriter('different-fixture');
       connectivity.online = true;
       final calls = <String>[];
       final client = MockClient((request) async {
@@ -224,6 +242,7 @@ void main() {
       );
       await dao.markRetryFailure(localId: row.localId!, error: 'Old attempt');
       await dao.upsert(fixture(serverId: null, uuid: 'pending-other'));
+      await recordWriter('pending-other');
       final service = PatientSyncService(dao: dao, connectivity: connectivity);
       connectivity.online = true;
       final client = MockClient((request) async {
@@ -260,6 +279,7 @@ void main() {
       serverPayload: serverRecord,
       reason: 'Review required',
     );
+    await recordWriter('fixture-uuid');
     final latest = {...serverRecord, 'description': 'Changed again'};
     final client = MockClient((request) async {
       expect(request.method, 'GET');
@@ -302,6 +322,39 @@ void main() {
       );
       expect((await dao.getAll()).single.uuid, 'local-12345-0');
       expect(PatientSyncService.syncStatus.value.pendingCount, 0);
+    },
+  );
+
+  test(
+    'queue counts and conflict list reflect verified local provenance',
+    () async {
+      await dao.upsert(fixture(serverId: null, uuid: 'unattributed'));
+      await dao.upsert(fixture(serverId: null, uuid: 'my-draft'));
+      await recordWriter('my-draft');
+      await dao.upsertSynced(fixture());
+      await recordWriter('fixture-uuid');
+      final row = (await dao.getAll()).singleWhere(
+        (p) => p.uuid == 'fixture-uuid',
+      );
+      await dao.markConflict(
+        localId: row.localId!,
+        serverPayload: serverRecord,
+        reason: 'Fixture',
+      );
+      final service = PatientSyncService(dao: dao, connectivity: connectivity);
+      await service.refreshSyncStatus(token: token);
+      expect(PatientSyncService.syncStatus.value.pendingCount, 1);
+      expect(
+        (await service.getOwnedConflicts(token)).single.uuid,
+        'fixture-uuid',
+      );
+      await service.refreshSyncStatus();
+      expect(PatientSyncService.syncStatus.value.pendingCount, 0);
+      expect(PatientSyncService.syncStatus.value.conflictCount, 0);
+      expect(
+        (await dao.getPending()).map((p) => p.uuid),
+        unorderedEquals(['unattributed', 'my-draft']),
+      );
     },
   );
 

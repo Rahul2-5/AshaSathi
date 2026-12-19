@@ -10,6 +10,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 
@@ -28,6 +29,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class MedicalDocumentController {
 
+    private static final String REVIEW_CAPABILITY = "X-AshaSathi-Lab-Review";
     private final MedicalDocumentService medicalDocumentService;
 
     /**
@@ -38,7 +40,8 @@ public class MedicalDocumentController {
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<MedicalDocumentDTO.DocumentResponse> uploadDocument(
             @RequestParam("file") MultipartFile file,
-            @RequestParam(value = "patientId", required = false) Long patientId) {
+            @RequestParam(value = "patientId", required = false) Long patientId,
+            @RequestHeader(value = REVIEW_CAPABILITY, required = false) String review) {
 
         if (file.isEmpty()) {
             return ResponseEntity.badRequest().build();
@@ -57,9 +60,11 @@ public class MedicalDocumentController {
 
         try {
             MedicalDocumentDTO.DocumentResponse response =
-                    medicalDocumentService.uploadDocument(file, patientId);
+                    medicalDocumentService.uploadDocument(file, patientId, "1".equals(review));
             log.info("Document uploaded successfully: id={}", response.getId());
             return ResponseEntity.status(HttpStatus.CREATED).body(response);
+        } catch (ResponseStatusException e) {
+            return ResponseEntity.status(e.getStatusCode()).build();
         } catch (Exception e) {
             log.error("Upload failed: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
@@ -102,9 +107,11 @@ public class MedicalDocumentController {
      */
     @GetMapping("/{id}")
     @PreAuthorize("isAuthenticated()")
-    public ResponseEntity<MedicalDocumentDTO.DocumentResponse> getDocument(@PathVariable Long id) {
+    public ResponseEntity<MedicalDocumentDTO.DocumentResponse> getDocument(
+            @PathVariable Long id,
+            @RequestHeader(value = REVIEW_CAPABILITY, required = false) String review) {
         try {
-            MedicalDocumentDTO.DocumentResponse response = medicalDocumentService.getDocument(id);
+            MedicalDocumentDTO.DocumentResponse response = medicalDocumentService.getDocument(id, "1".equals(review));
             return ResponseEntity.ok(response);
         } catch (RuntimeException e) {
             log.warn("Document not found: {}", id);
@@ -118,8 +125,9 @@ public class MedicalDocumentController {
      */
     @GetMapping
     @PreAuthorize("isAuthenticated()")
-    public ResponseEntity<List<MedicalDocumentDTO.DocumentResponse>> getAllDocuments() {
-        return ResponseEntity.ok(medicalDocumentService.getAllDocuments());
+    public ResponseEntity<List<MedicalDocumentDTO.DocumentResponse>> getAllDocuments(
+            @RequestHeader(value = REVIEW_CAPABILITY, required = false) String review) {
+        return ResponseEntity.ok(medicalDocumentService.getAllDocuments("1".equals(review)));
     }
 
     /**
@@ -129,9 +137,10 @@ public class MedicalDocumentController {
     @GetMapping("/patient/{patientId}")
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<List<MedicalDocumentDTO.DocumentResponse>> getDocumentsByPatient(
-            @PathVariable Long patientId) {
+            @PathVariable Long patientId,
+            @RequestHeader(value = REVIEW_CAPABILITY, required = false) String review) {
         List<MedicalDocumentDTO.DocumentResponse> docs =
-                medicalDocumentService.getDocumentsByPatient(patientId);
+                medicalDocumentService.getDocumentsByPatient(patientId, "1".equals(review));
         return ResponseEntity.ok(docs);
     }
 
@@ -144,12 +153,13 @@ public class MedicalDocumentController {
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<MedicalDocumentDTO.DocumentResponse> assignDocument(
             @PathVariable Long id,
-            @RequestBody java.util.Map<String, Object> body) {
+            @RequestBody java.util.Map<String, Object> body,
+            @RequestHeader(value = REVIEW_CAPABILITY, required = false) String review) {
         try {
             Long patientId = body.get("patientId") != null
                     ? Long.valueOf(body.get("patientId").toString())
                     : null;
-            return ResponseEntity.ok(medicalDocumentService.assignToPatient(id, patientId));
+            return ResponseEntity.ok(medicalDocumentService.assignToPatient(id, patientId, "1".equals(review)));
         } catch (RuntimeException e) {
             log.warn("Assign failed for document {}: {}", id, e.getMessage());
             return ResponseEntity.notFound().build();

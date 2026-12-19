@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'connectivity_service.dart';
+import 'draft_session_provenance.dart';
 import 'patient_offline_dao.dart';
 import 'patient_offline_entity.dart';
 import 'sync_status_offline.dart';
@@ -45,6 +46,7 @@ class PatientSyncStatusSnapshot {
     int? lastAttemptAtMillis,
     int? lastSuccessAtMillis,
     bool clearError = false,
+    bool clearLastSuccess = false,
   }) {
     return PatientSyncStatusSnapshot(
       isSyncing: isSyncing ?? this.isSyncing,
@@ -54,7 +56,9 @@ class PatientSyncStatusSnapshot {
       retryQueueCount: retryQueueCount ?? this.retryQueueCount,
       lastError: clearError ? null : (lastError ?? this.lastError),
       lastAttemptAtMillis: lastAttemptAtMillis ?? this.lastAttemptAtMillis,
-      lastSuccessAtMillis: lastSuccessAtMillis ?? this.lastSuccessAtMillis,
+      lastSuccessAtMillis: clearLastSuccess
+          ? null
+          : lastSuccessAtMillis ?? this.lastSuccessAtMillis,
     );
   }
 
@@ -87,26 +91,49 @@ class PatientSyncService {
   static String get baseUrl => AppConfig.apiBaseUrl;
   static bool _syncing = false;
 
-  Future<void> refreshSyncStatus() async {
-    final generation = ++_syncStatusRefreshGeneration;
-    final counts = await Future.wait([
-      _dao.getPendingCount(),
-      _dao.getDeletedCount(),
-      _dao.getConflictCount(),
-      _dao.getRetryQueueCount(),
-    ]);
+  Future<bool> _owned(String token, PatientOfflineEntity patient) =>
+      DraftSessionProvenance.owns(
+        token,
+        DraftSessionProvenance.patientKey(patient.uuid),
+      );
 
-    // Home startup and sync completion can refresh concurrently. Ignore an
-    // earlier query that finishes after the current post-sync status.
-    final lastSuccess = await getLastSyncMillis();
+  Future<List<PatientOfflineEntity>> _ownedRows(
+    String token,
+    Future<List<PatientOfflineEntity>> query,
+  ) async {
+    final rows = await query;
+    final visible = <PatientOfflineEntity>[];
+    for (final row in rows) {
+      if (await _owned(token, row)) visible.add(row);
+    }
+    return visible;
+  }
+
+  Future<List<PatientOfflineEntity>> getOwnedConflicts(String token) =>
+      _ownedRows(token, _dao.getConflicts());
+
+  Future<void> refreshSyncStatus({String? token}) async {
+    final generation = ++_syncStatusRefreshGeneration;
+    final counts = token == null
+        ? const <List<PatientOfflineEntity>>[[], [], [], []]
+        : await Future.wait([
+            _ownedRows(token, _dao.getPending()),
+            _ownedRows(token, _dao.getDeleted()),
+            getOwnedConflicts(token),
+            _ownedRows(token, _dao.getRetryQueue()),
+          ]);
+    final lastSuccess = await getLastSyncMillis(token: token);
+
+    // Ignore an earlier read which finishes after a newer session refresh.
     if (generation != _syncStatusRefreshGeneration) return;
 
     syncStatus.value = syncStatus.value.copyWith(
-      pendingCount: counts[0],
-      deletedCount: counts[1],
-      conflictCount: counts[2],
-      retryQueueCount: counts[3],
+      pendingCount: counts[0].length,
+      deletedCount: counts[1].length,
+      conflictCount: counts[2].length,
+      retryQueueCount: counts[3].length,
       lastSuccessAtMillis: lastSuccess,
+      clearLastSuccess: lastSuccess == null,
     );
   }
 
@@ -117,7 +144,12 @@ class PatientSyncService {
     syncStatus.value = PatientSyncStatusSnapshot.empty;
     syncRevision.value = 0;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_lastSyncMillisKey);
+    for (final key in prefs.getKeys().where(
+      (key) =>
+          key == _lastSyncMillisKey || key.startsWith('$_lastSyncMillisKey.'),
+    )) {
+      await prefs.remove(key);
+    }
     debugPrint("[PatientSync] All offline data cleared and sync status reset");
   }
 
@@ -131,18 +163,19 @@ class PatientSyncService {
     );
 
     try {
-      await refreshSyncStatus();
+      await refreshSyncStatus(token: token);
       debugPrint("[PatientSync] checking connectivity...");
       if (!await _connectivity.isOnline()) {
         debugPrint("[PatientSync] offline - skipping");
-        await refreshSyncStatus();
+        await refreshSyncStatus(token: token);
         return false;
       }
 
       debugPrint("[PatientSync] starting sync");
 
-      final pending = await _dao.getPending();
-      final deleted = await _dao.getDeleted();
+      final pending = await _ownedRows(token, _dao.getPending());
+      final deleted = await _ownedRows(token, _dao.getDeleted());
+      // Preserve legacy/unattributed and other-session drafts in place.
       if (pending.isEmpty && deleted.isEmpty) return true;
       final serverIndex = await _fetchServerPatientsIndex(token);
 
@@ -151,7 +184,7 @@ class PatientSyncService {
       var allPendingSynced = true;
 
       for (final patient in pending) {
-        if (patient.localId == null) {
+        if (patient.localId == null || !await _owned(token, patient)) {
           allPendingSynced = false;
           continue;
         }
@@ -205,7 +238,7 @@ class PatientSyncService {
               body: jsonEncode({
                 "patientName": patient.name,
                 "gender": patient.gender,
-                "age": patient.age,
+                "age": patient.age < 0 ? null : patient.age,
                 "dateOfBirth": patient.dateOfBirth,
                 "address": patient.address,
                 "description": patient.description,
@@ -327,19 +360,19 @@ class PatientSyncService {
       }
 
       // 🔹 DELETE SYNC
-      final allDeletedSynced = await _syncDeleted(token);
+      final allDeletedSynced = await _syncDeleted(token, serverIndex);
       final allSynced =
           allPendingSynced &&
           allDeletedSynced &&
-          await _dao.getPendingCount() == 0 &&
-          await _dao.getDeletedCount() == 0;
+          (await _ownedRows(token, _dao.getPending())).isEmpty &&
+          (await _ownedRows(token, _dao.getDeleted())).isEmpty;
 
       if (allSynced) {
-        await _saveLastSyncMillis(DateTime.now().millisecondsSinceEpoch);
+        await _saveLastSyncMillis(token, DateTime.now().millisecondsSinceEpoch);
         syncRevision.value = syncRevision.value + 1;
       }
 
-      await refreshSyncStatus();
+      await refreshSyncStatus(token: token);
       return allSynced;
     } catch (_) {
       syncStatus.value = syncStatus.value.copyWith(
@@ -362,7 +395,7 @@ class PatientSyncService {
     final serverId = patient.serverId;
     if (localId == null || serverId == null) return false;
 
-    final serverPayload = serverIndex.byIdPayload[serverId];
+    final serverPayload = serverIndex.match(patient);
     if (serverPayload == null) {
       await _dao.markRetryFailure(
         localId: localId,
@@ -408,7 +441,7 @@ class PatientSyncService {
             body: jsonEncode({
               'patientName': patient.name,
               'gender': patient.gender,
-              'age': patient.age,
+              'age': patient.age < 0 ? null : patient.age,
               'dateOfBirth': patient.dateOfBirth,
               'address': patient.address,
               'description': patient.description,
@@ -456,9 +489,8 @@ class PatientSyncService {
       throw Exception('Conflict item not found');
     }
 
-    final latest = (await _fetchServerPatientsIndex(
-      token,
-    )).byIdPayload[patient.serverId];
+    if (!await _owned(token, patient)) throw StateError('Conflict unavailable');
+    final latest = (await _fetchServerPatientsIndex(token)).match(patient);
     if (latest == null) throw StateError('Server record is unavailable');
     final previous = jsonDecode(patient.conflictServerPayload ?? '{}');
     if (previous is! Map<String, dynamic> ||
@@ -468,7 +500,7 @@ class PatientSyncService {
         serverPayload: latest,
         reason: 'Server record changed since this conflict was detected',
       );
-      await refreshSyncStatus();
+      await refreshSyncStatus(token: token);
       throw StateError(
         'The server changed again. Review the new version first.',
       );
@@ -484,7 +516,7 @@ class PatientSyncService {
           body: jsonEncode({
             'patientName': patient.name,
             'gender': patient.gender,
-            'age': patient.age,
+            'age': patient.age < 0 ? null : patient.age,
             'dateOfBirth': patient.dateOfBirth,
             'address': patient.address,
             'description': patient.description,
@@ -515,15 +547,19 @@ class PatientSyncService {
       expected: patient,
     );
     syncRevision.value = syncRevision.value + 1;
-    await refreshSyncStatus();
+    await refreshSyncStatus(token: token);
   }
 
-  Future<void> resolveConflictKeepServer({required int localId}) async {
+  Future<void> resolveConflictKeepServer({
+    required int localId,
+    required String token,
+  }) async {
     final patient = await _dao.getByLocalId(localId);
     if (patient == null || patient.syncStatus != SyncStatusOffline.conflict) {
       throw Exception('Conflict item not found');
     }
 
+    if (!await _owned(token, patient)) throw StateError('Conflict unavailable');
     final payloadRaw = (patient.conflictServerPayload ?? '').trim();
     if (payloadRaw.isEmpty) {
       throw Exception('No server snapshot available for conflict');
@@ -553,7 +589,7 @@ class PatientSyncService {
       baseHash: _hashFromServer(decoded),
     );
     syncRevision.value = syncRevision.value + 1;
-    await refreshSyncStatus();
+    await refreshSyncStatus(token: token);
   }
 
   int? _parseServerId(dynamic idRaw) {
@@ -585,8 +621,7 @@ class PatientSyncService {
       final id = _parseServerId(row['id']);
       if (id == null) continue;
       byId[id] = row;
-      final uuid = '${row['uuid'] ?? row['clientTempId'] ?? ''}'.trim();
-      if (uuid.isNotEmpty) byUuid[uuid] = id;
+      byUuid[_ServerPatientIndex.uuidOf(row, id)] = id;
     }
     return _ServerPatientIndex(byUuid: byUuid, byIdPayload: byId);
   }
@@ -628,13 +663,13 @@ class PatientSyncService {
     final age = ageRaw is int
         ? ageRaw
         : int.tryParse('${payload['age'] ?? ''}');
-    if (serverId == null || age == null) return null;
+    if (serverId == null) return null;
 
     return _NormalizedServerPatient(
       serverId: serverId,
       name: '${payload['patientName'] ?? payload['name'] ?? ''}'.trim(),
       gender: '${payload['gender'] ?? ''}'.trim(),
-      age: age,
+      age: age != null && age >= 0 ? age : -1,
       dateOfBirth: '${payload['dateOfBirth'] ?? ''}'.trim(),
       address: '${payload['address'] ?? ''}'.trim(),
       phoneNumber: '${payload['phoneNumber'] ?? ''}'.trim(),
@@ -643,18 +678,30 @@ class PatientSyncService {
     );
   }
 
-  static Future<int?> getLastSyncMillis() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getInt(_lastSyncMillisKey);
+  static String? _syncTimeKey(String? token) {
+    final scope = token == null ? null : DraftSessionProvenance.scopeId(token);
+    return scope == null ? null : '$_lastSyncMillisKey.$scope';
   }
 
-  Future<void> _saveLastSyncMillis(int millis) async {
+  static Future<int?> getLastSyncMillis({String? token}) async {
+    final key = _syncTimeKey(token);
+    if (key == null) return null;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_lastSyncMillisKey, millis);
+    return prefs.getInt(key);
   }
 
-  Future<bool> _syncDeleted(String token) async {
-    final deleted = await _dao.getDeleted();
+  Future<void> _saveLastSyncMillis(String token, int millis) async {
+    final key = _syncTimeKey(token);
+    if (key == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(key, millis);
+  }
+
+  Future<bool> _syncDeleted(
+    String token,
+    _ServerPatientIndex serverIndex,
+  ) async {
+    final deleted = await _ownedRows(token, _dao.getDeleted());
     var allDeletedSynced = true;
 
     for (final patient in deleted) {
@@ -665,6 +712,10 @@ class PatientSyncService {
         continue;
       }
 
+      if (!await _owned(token, patient) || serverIndex.match(patient) == null) {
+        allDeletedSynced = false;
+        continue;
+      }
       try {
         final res = await http
             .delete(
@@ -701,6 +752,23 @@ class PatientSyncService {
 
 class _ServerPatientIndex {
   const _ServerPatientIndex({required this.byUuid, required this.byIdPayload});
+
+  static String uuidOf(Map<String, dynamic> row, int id) {
+    final keys = [row['uuid'], row['clientTempId']].whereType<String>();
+    return keys
+            .map((key) => key.trim())
+            .where((key) => key.isNotEmpty)
+            .firstOrNull ??
+        id.toString();
+  }
+
+  Map<String, dynamic>? match(PatientOfflineEntity patient) {
+    final id = patient.serverId;
+    if (id == null) return null;
+    final row = byIdPayload[id];
+    if (row == null || uuidOf(row, id) != patient.uuid) return null;
+    return row;
+  }
 
   final Map<String, int> byUuid;
   final Map<int, Map<String, dynamic>> byIdPayload;

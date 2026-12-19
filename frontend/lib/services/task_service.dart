@@ -11,11 +11,17 @@ import '../offline/task_offline_entity.dart';
 import '../offline/sync_status_offline.dart';
 
 class TaskService {
-  TaskService({String? baseUrl, ConnectivityService? connectivity})
-    : baseUrl = baseUrl ?? AppConfig.tasksBaseUrl,
-      _connectivity = connectivity ?? ConnectivityService();
+  TaskService({
+    String? baseUrl,
+    ConnectivityService? connectivity,
+    DateTime Function()? now,
+  }) : baseUrl = baseUrl ?? AppConfig.tasksBaseUrl,
+       _connectivity = connectivity ?? ConnectivityService(),
+       _now = now ?? DateTime.now;
 
   final String baseUrl;
+  final DateTime Function() _now;
+  String get _today => _now().toLocal().toIso8601String().substring(0, 10);
   final ConnectivityService _connectivity;
   final TaskOfflineDao _offlineDao = TaskOfflineDao();
 
@@ -24,17 +30,19 @@ class TaskService {
     uuid: task.uuid,
     title: task.title,
     description: task.description ?? '',
-    status: _stringToStatus(task.status),
+    status: TaskStatus.parse(task.status),
+    createdDate: TaskModel.calendarDay(task.createdDate),
   );
 
-  Future<List<TaskModel>> _offlineTaskModels() async {
-    final rows = await _offlineDao.getAllActive();
+  Future<List<TaskModel>> _offlineTaskModels(String day) async {
+    final rows = await _offlineDao.getAllActive(calendarDay: day);
     return rows.map(_offlineToModel).toList();
   }
 
   // ================= FETCH TASKS =================
   Future<List<TaskModel>> fetchTodayTasks(String token) async {
-    if (!await _connectivity.isOnline()) return _offlineTaskModels();
+    final today = _today;
+    if (!await _connectivity.isOnline()) return _offlineTaskModels(today);
 
     try {
       final response = await http
@@ -43,10 +51,21 @@ class TaskService {
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 15));
-      if (response.statusCode != 200) return await _offlineTaskModels();
+      if (response.statusCode != 200) return await _offlineTaskModels(today);
 
       final List rows = jsonDecode(response.body);
-      final onlineTasks = rows.map((e) => TaskModel.fromJson(e)).toList();
+      final onlineTasks = <TaskModel>[];
+      for (final row in rows.whereType<Map<String, dynamic>>()) {
+        try {
+          onlineTasks.add(TaskModel.fromJson(row));
+        } on FormatException {
+          // Never assign a made-up ID or discard valid siblings.
+          continue;
+        }
+      }
+      if (rows.isNotEmpty && onlineTasks.isEmpty) {
+        throw const FormatException('No usable task records');
+      }
       final cached = <TaskOfflineEntity>[];
 
       for (final task in onlineTasks) {
@@ -57,8 +76,8 @@ class TaskService {
               serverId: task.id,
               title: task.title,
               description: task.description,
-              status: _statusToString(task.status),
-              createdDate: DateTime.now().toIso8601String(),
+              status: task.status.code,
+              createdDate: task.createdDate ?? today,
             ),
             fromRefresh: true,
           ),
@@ -86,6 +105,7 @@ class TaskService {
           .where(
             (task) =>
                 task.serverId == null &&
+                TaskModel.calendarDay(task.createdDate) == today &&
                 task.syncStatus == SyncStatusOffline.pending &&
                 !visible.containsKey(task.uuid),
           )
@@ -95,12 +115,24 @@ class TaskService {
       return [...localCreates, ...visible.values];
     } catch (e) {
       debugPrint('Error fetching tasks; using the offline cache');
-      return _offlineTaskModels();
+      return _offlineTaskModels(today);
     }
+  }
+
+  static Map<String, dynamic> _responseRow(http.Response response) {
+    try {
+      final body = jsonDecode(response.body);
+      if (body is Map<String, dynamic>) return body;
+    } on FormatException {
+      /* A successful request can have an empty body. */
+    }
+    return const {};
   }
 
   // ================= ADD TASK =================
   Future<void> addTask(TaskModel task, String token) async {
+    final today = _today;
+    final writable = task.toJson();
     final isOnline = await _connectivity.isOnline();
     final uuid = task.uuid.isNotEmpty ? task.uuid : const Uuid().v4();
 
@@ -115,8 +147,8 @@ class TaskService {
             uuid: uuid,
             title: task.title,
             description: task.description,
-            status: _statusToString(task.status),
-            createdDate: DateTime.now().toIso8601String(),
+            status: task.status.code,
+            createdDate: today,
           ),
         );
         debugPrint("Task saved offline successfully");
@@ -136,7 +168,7 @@ class TaskService {
           "Content-Type": "application/json",
           "Authorization": "Bearer $token",
         },
-        body: jsonEncode(task.toJson()),
+        body: jsonEncode(writable),
       );
 
       debugPrint("Task creation response: ${response.statusCode}");
@@ -144,24 +176,18 @@ class TaskService {
       if (response.statusCode == 200 || response.statusCode == 201) {
         debugPrint("Task created successfully on backend");
 
-        int? serverId;
-        try {
-          final body = jsonDecode(response.body);
-          if (body is Map<String, dynamic>) {
-            serverId = (body['id'] as num?)?.toInt();
-          }
-        } catch (_) {
-          serverId = null;
-        }
+        final body = _responseRow(response);
+        final serverId = int.tryParse('${body['id']}');
+        final createdDate = TaskModel.calendarDay(body['createdDate']) ?? today;
 
         await _offlineDao.upsertSynced(
           TaskOfflineEntity(
-            uuid: task.uuid,
+            uuid: uuid,
             serverId: serverId,
             title: task.title,
             description: task.description,
-            status: _statusToString(task.status),
-            createdDate: DateTime.now().toIso8601String(),
+            status: task.status.code,
+            createdDate: createdDate,
           ),
         );
       } else {
@@ -174,8 +200,8 @@ class TaskService {
             uuid: uuid,
             title: task.title,
             description: task.description,
-            status: _statusToString(task.status),
-            createdDate: DateTime.now().toIso8601String(),
+            status: task.status.code,
+            createdDate: today,
           ),
         );
       }
@@ -187,8 +213,8 @@ class TaskService {
           uuid: uuid,
           title: task.title,
           description: task.description,
-          status: _statusToString(task.status),
-          createdDate: DateTime.now().toIso8601String(),
+          status: task.status.code,
+          createdDate: today,
         ),
       );
     }
@@ -196,6 +222,7 @@ class TaskService {
 
   // ================= UPDATE TASK =================
   Future<void> updateTask(TaskModel task, String token) async {
+    final writable = task.toJson();
     final isOnline = await _connectivity.isOnline();
 
     if (!isOnline) {
@@ -203,7 +230,7 @@ class TaskService {
         uuid: task.uuid,
         title: task.title,
         description: task.description,
-        status: _statusToString(task.status),
+        status: task.status.code,
       );
       return;
     }
@@ -213,7 +240,7 @@ class TaskService {
         uuid: task.uuid,
         title: task.title,
         description: task.description,
-        status: _statusToString(task.status),
+        status: task.status.code,
       );
       return;
     }
@@ -225,7 +252,7 @@ class TaskService {
           "Content-Type": "application/json",
           "Authorization": "Bearer $token",
         },
-        body: jsonEncode(task.toJson()),
+        body: jsonEncode(writable),
       );
 
       if (response.statusCode == 200 || response.statusCode == 204) {
@@ -235,8 +262,11 @@ class TaskService {
             serverId: task.id,
             title: task.title,
             description: task.description,
-            status: _statusToString(task.status),
-            createdDate: DateTime.now().toIso8601String(),
+            status: task.status.code,
+            createdDate:
+                TaskModel.calendarDay(_responseRow(response)['createdDate']) ??
+                task.createdDate ??
+                '',
           ),
         );
       } else {
@@ -244,7 +274,7 @@ class TaskService {
           uuid: task.uuid,
           title: task.title,
           description: task.description,
-          status: _statusToString(task.status),
+          status: task.status.code,
         );
       }
     } catch (_) {
@@ -252,7 +282,7 @@ class TaskService {
         uuid: task.uuid,
         title: task.title,
         description: task.description,
-        status: _statusToString(task.status),
+        status: task.status.code,
       );
     }
   }
@@ -307,34 +337,6 @@ class TaskService {
       // Fallback: mark for deletion locally if network error
       await _offlineDao.markDeletedByUuid(uuid);
       return false;
-    }
-  }
-
-  // ================= STATUS MAPPERS =================
-  String _statusToString(TaskStatus status) {
-    switch (status) {
-      case TaskStatus.urgent:
-        return "URGENT";
-      case TaskStatus.pending:
-        return "PENDING";
-      case TaskStatus.inProgress:
-        return "IN_PROGRESS";
-      case TaskStatus.completed:
-        return "COMPLETED";
-    }
-  }
-
-  TaskStatus _stringToStatus(String value) {
-    switch (value) {
-      case "URGENT":
-        return TaskStatus.urgent;
-      case "IN_PROGRESS":
-        return TaskStatus.inProgress;
-      case "COMPLETED":
-        return TaskStatus.completed;
-      case "PENDING":
-      default:
-        return TaskStatus.pending;
     }
   }
 

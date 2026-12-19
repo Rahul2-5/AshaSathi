@@ -158,7 +158,9 @@ class TaskCard extends ConsumerWidget {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    task.title,
+                    task.title.trim().isEmpty
+                        ? context.l10n.tr('task.untitled')
+                        : task.title,
                     style: TextStyle(
                       color: primaryText,
                       fontWeight: FontWeight.w700,
@@ -285,7 +287,9 @@ class TaskCard extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        task.title,
+                        task.title.trim().isEmpty
+                            ? context.l10n.tr('task.untitled')
+                            : task.title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -636,7 +640,9 @@ class TaskCard extends ConsumerWidget {
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: Text(
-                    task.title,
+                    task.title.trim().isEmpty
+                        ? context.l10n.tr('task.untitled')
+                        : task.title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(

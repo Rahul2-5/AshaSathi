@@ -6,6 +6,22 @@ import 'package:frontend/providers/login_provider.dart';
 
 import 'lab_result_status.dart';
 
+const labReviewCompatibilityHeader = 'X-AshaSathi-Lab-Review';
+
+Map<String, String> medicalDocumentHeaders(String token) => {
+  'Authorization': 'Bearer $token',
+  labReviewCompatibilityHeader: '1',
+};
+
+double? parseOcrConfidence(Object? value) {
+  if (value is! num || !value.isFinite || value < 0 || value > 1) return null;
+  return value.toDouble();
+}
+
+bool needsOcrReview(double? confidence, Object? explicitReview) =>
+    explicitReview == true || confidence == null || confidence < 0.75;
+
+
 /// Lightweight view of a scanned medical document, used by the history screen.
 class MedicalDocSummary {
   final int id;
@@ -18,6 +34,8 @@ class MedicalDocSummary {
   final String? aiSummary;
   final String? ashaActions;
   final double? ocrConfidence;
+  final Object? _ocrReviewRequired;
+  bool get ocrNeedsReview => needsOcrReview(ocrConfidence, _ocrReviewRequired);
   final String? createdAt; // ISO string
   final int medicineCount;
   final int labCount;
@@ -35,12 +53,13 @@ class MedicalDocSummary {
     required this.aiSummary,
     this.ashaActions,
     required this.ocrConfidence,
+    Object? ocrReviewRequired,
     required this.createdAt,
     required this.medicineCount,
     required this.labCount,
     required this.hasCritical,
     this.unassessedLabCount = 0,
-  });
+  }) : _ocrReviewRequired = ocrReviewRequired;
 
   factory MedicalDocSummary.fromJson(Map<String, dynamic> j) {
     final labs = wireLabRows(j['labResults']);
@@ -54,7 +73,8 @@ class MedicalDocSummary {
       hospitalName: j['hospitalName'],
       aiSummary: j['aiSummary'],
       ashaActions: j['ashaActions'],
-      ocrConfidence: (j['ocrConfidence'] as num?)?.toDouble(),
+      ocrConfidence: parseOcrConfidence(j['ocrConfidence']),
+      ocrReviewRequired: j['ocrReviewRequired'],
       createdAt: j['createdAt']?.toString(),
       medicineCount: (j['medicines'] as List?)?.length ?? 0,
       labCount: labs.length,
@@ -72,7 +92,7 @@ class MedicalDocSummary {
 Future<Map<String, dynamic>?> fetchDocumentDetail(String token, int docId) async {
   final uri = Uri.parse('${AppConfig.apiBaseUrl}/api/medical-documents/$docId');
   final resp = await http
-      .get(uri, headers: {'Authorization': 'Bearer $token'})
+      .get(uri, headers: medicalDocumentHeaders(token))
       .timeout(const Duration(seconds: 15));
   if (resp.statusCode == 200) return jsonDecode(resp.body) as Map<String, dynamic>;
   return null;
@@ -88,7 +108,7 @@ final medicalDocumentsProvider =
 
   final uri = Uri.parse('${AppConfig.apiBaseUrl}/api/medical-documents');
   final resp = await http
-      .get(uri, headers: {'Authorization': 'Bearer $token'})
+      .get(uri, headers: medicalDocumentHeaders(token))
       .timeout(const Duration(seconds: 20));
 
   if (resp.statusCode != 200) {
@@ -121,6 +141,8 @@ class PatientDocHighlight {
   final String? aiSummary;
   final String? followUpDate;
   final double? ocrConfidence;
+  final Object? _ocrReviewRequired;
+  bool get ocrNeedsReview => needsOcrReview(ocrConfidence, _ocrReviewRequired);
   final String? createdAt;
   final List<String> medicineNames;
   final List<LabHighlight> abnormalLabs;
@@ -133,11 +155,12 @@ class PatientDocHighlight {
     this.aiSummary,
     this.followUpDate,
     this.ocrConfidence,
+    Object? ocrReviewRequired,
     this.createdAt,
     required this.medicineNames,
     required this.abnormalLabs,
     this.unassessedLabCount = 0,
-  });
+  }) : _ocrReviewRequired = ocrReviewRequired;
 
   factory PatientDocHighlight.fromJson(Map<String, dynamic> j) {
     final meds = (j['medicines'] as List? ?? [])
@@ -164,7 +187,8 @@ class PatientDocHighlight {
       diagnosis: j['diagnosis'],
       aiSummary: j['aiSummary'],
       followUpDate: j['followUpDate'],
-      ocrConfidence: (j['ocrConfidence'] as num?)?.toDouble(),
+      ocrConfidence: parseOcrConfidence(j['ocrConfidence']),
+      ocrReviewRequired: j['ocrReviewRequired'],
       createdAt: j['createdAt']?.toString(),
       medicineNames: List<String>.from(meds),
       abnormalLabs: List<LabHighlight>.from(labs),
@@ -179,22 +203,41 @@ class PatientDocHighlight {
 final patientMedicalDocsProvider =
     FutureProvider.family<List<PatientDocHighlight>, int>((ref, patientId) async {
   final token = await ref.read(loginProvider.notifier).getValidToken();
-  if (token == null || token.isEmpty) return [];
+  if (token == null || token.isEmpty) {
+    throw StateError('Sign-in required to load patient scans.');
+  }
 
   final uri = Uri.parse(
       '${AppConfig.apiBaseUrl}/api/medical-documents/patient/$patientId');
   final resp = await http
-      .get(uri, headers: {'Authorization': 'Bearer $token'})
+      .get(uri, headers: medicalDocumentHeaders(token))
       .timeout(const Duration(seconds: 15));
 
-  if (resp.statusCode != 200) return [];
+  if (resp.statusCode != 200) {
+    throw StateError('Could not load patient scans (${resp.statusCode}).');
+  }
+  return completedPatientScans(jsonDecode(resp.body) as List);
+});
 
-  final List data = jsonDecode(resp.body);
-  return data
+List<PatientDocHighlight> completedPatientScans(List<dynamic> data) {
+  final complete = data
       .map((e) => PatientDocHighlight.fromJson(e as Map<String, dynamic>))
       .where((d) => d.processingStatus == 'COMPLETED')
       .toList();
-});
+  final dates = {
+    for (final doc in complete)
+      doc.id: DateTime.tryParse(doc.createdAt ?? ''),
+  };
+  complete.sort((left, right) {
+    final a = dates[left.id];
+    final b = dates[right.id];
+    if (a == null && b != null) return 1;
+    if (a != null && b == null) return -1;
+    final order = a != null && b != null ? b.compareTo(a) : 0;
+    return order != 0 ? order : right.id.compareTo(left.id);
+  });
+  return complete;
+}
 
 /// Assigns a scanned document to a patient, or clears the assignment when
 /// [patientId] is null ("just a test — don't assign to anyone").
@@ -209,7 +252,7 @@ Future<void> assignDocumentToPatient(
       .patch(
         uri,
         headers: {
-          'Authorization': 'Bearer $token',
+          ...medicalDocumentHeaders(token),
           'Content-Type': 'application/json',
         },
         body: jsonEncode({'patientId': patientId}),
@@ -226,7 +269,7 @@ Future<void> deleteDocument(String token, int docId) async {
   final uri =
       Uri.parse('${AppConfig.apiBaseUrl}/api/medical-documents/$docId');
   final resp = await http
-      .delete(uri, headers: {'Authorization': 'Bearer $token'})
+      .delete(uri, headers: medicalDocumentHeaders(token))
       .timeout(const Duration(seconds: 15));
   if (resp.statusCode != 204) {
     throw Exception('Failed to delete document (${resp.statusCode})');
@@ -237,7 +280,7 @@ Future<void> deleteDocument(String token, int docId) async {
 Future<void> deleteAllDocuments(String token) async {
   final uri = Uri.parse('${AppConfig.apiBaseUrl}/api/medical-documents');
   final resp = await http
-      .delete(uri, headers: {'Authorization': 'Bearer $token'})
+      .delete(uri, headers: medicalDocumentHeaders(token))
       .timeout(const Duration(seconds: 20));
   if (resp.statusCode != 204) {
     throw Exception('Failed to delete all documents (${resp.statusCode})');

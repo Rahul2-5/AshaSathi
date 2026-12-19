@@ -58,12 +58,12 @@ class _Patients extends Fake implements PatientService {
   @override
   Future<List<FamilyRecord>> getFamilies(String token) async => [];
   @override
-  Future<List<Patient>> getPatients(String token) async => [
+  Future<PatientRoster> getPatients(String token) async => PatientRoster([
     _record(31, 'Meera Joshi'),
     _record(30, 'Aarav Joshi', gender: 'Male'),
     _record(29, 'Aditi Rao'),
     for (int i = 28; i >= 10; i--) _record(i, 'Sample record $i'),
-  ];
+  ]);
 }
 
 const _scan = PatientDocHighlight(

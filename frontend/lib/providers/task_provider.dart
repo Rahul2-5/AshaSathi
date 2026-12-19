@@ -151,7 +151,7 @@ final completedTasksProvider = Provider<List<TaskModel>>((ref) {
 // ==================== PENDING TASKS PROVIDER ====================
 final pendingTasksProvider = Provider<List<TaskModel>>((ref) {
   final taskState = ref.watch(taskListProvider);
-  return taskState.tasks.where((task) => !task.isCompleted).toList();
+  return taskState.tasks.where((task) => task.isOpen).toList();
 });
 
 // ==================== TASK COUNT PROVIDER ====================
@@ -263,7 +263,7 @@ final searchedFilteredTasksProvider = Provider<List<TaskModel>>((ref) {
   // Apply status filter
   if (filter.status != null && filter.status != 'all') {
     if (filter.status == 'pending') {
-      filtered = filtered.where((task) => !task.isCompleted).toList();
+      filtered = filtered.where((task) => task.isOpen).toList();
     } else if (filter.status == 'completed') {
       filtered = filtered.where((task) => task.isCompleted).toList();
     }

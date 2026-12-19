@@ -344,18 +344,21 @@ class _MedicalVisionHistoryScreenState
 
                 // ── Chips row ───────────────────────────────────────────────
                 const SizedBox(height: 10),
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     _chip('${doc.medicineCount} medicines', isDark),
-                    const SizedBox(width: 8),
                     _chip('${doc.labCount} labs', isDark),
                     if (doc.ocrConfidence != null) ...[
-                      const SizedBox(width: 8),
-                      _chip(
+                        _chip(
                           'OCR ${(doc.ocrConfidence! * 100).toStringAsFixed(0)}%',
                           isDark),
                     ],
-                    const Spacer(),
+                    if (doc.processingStatus == 'COMPLETED' &&
+                        doc.ocrNeedsReview)
+                      _chip(context.l10n.tr('scan.reviewRequired'), isDark),
                     if (doc.processingStatus == 'COMPLETED')
                       Icon(Icons.chevron_right_rounded,
                           size: 18,
@@ -759,6 +762,9 @@ class _DetailSheetState extends State<_DetailSheet> {
         .length;
     final summary = (d['aiSummary'] as String? ?? '').trim();
     final ashaActions = (d['ashaActions'] as String? ?? '').trim();
+    final confidence = parseOcrConfidence(d['ocrConfidence']);
+    final requiresReview =
+        needsOcrReview(confidence, d['ocrReviewRequired']);
     final actions = ashaActions.isNotEmpty
         ? ashaActions.split('|').map((s) => s.trim()).where((s) => s.isNotEmpty).toList()
         : <String>[];
@@ -777,11 +783,14 @@ class _DetailSheetState extends State<_DetailSheet> {
             if (d['documentType'] != null)
               _badge(_docTypeLabel(d['documentType']),
                   AppColors.teal, isDark),
-            if ((d['ocrConfidence'] as num?) != null)
+            if (confidence != null)
               _badge(
-                  'OCR ${((d['ocrConfidence'] as num) * 100).toStringAsFixed(0)}%',
-                  _confColor(d['ocrConfidence'] as double),
+                  'OCR ${(confidence * 100).toStringAsFixed(0)}%',
+                  requiresReview ? Colors.amber.shade800 : _confColor(confidence),
                   isDark),
+            if (requiresReview)
+              _badge(context.l10n.tr('scan.reviewRequired'),
+                  Colors.amber.shade800, isDark),
             if ((d['doctorName'] as String? ?? '').isNotEmpty)
               _badge(d['doctorName']!, const Color(0xFF8B5CF6), isDark),
             if ((d['hospitalName'] as String? ?? '').isNotEmpty)
