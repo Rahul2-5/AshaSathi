@@ -1,5 +1,8 @@
 package com.Rahul.AshaSathi.config;
 
+import com.Rahul.AshaSathi.controller.FamilyController;
+import com.Rahul.AshaSathi.controller.PatientController;
+import com.Rahul.AshaSathi.controller.TaskController;
 import com.Rahul.AshaSathi.security.JwtAuthenticationFilter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -57,7 +60,11 @@ public class SecurityConfig {
         config.setAllowedOrigins(List.of(allowedOrigins));
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
-        config.setExposedHeaders(List.of("Authorization"));
+        config.setExposedHeaders(List.of(
+                "Authorization",
+                TaskController.ACCOUNT_ID_HEADER,
+                PatientController.WRITE_VERSION_HEADER,
+                FamilyController.OWNERSHIP_HEADER));
         config.setAllowCredentials(false);
         config.setMaxAge(3600L);
 

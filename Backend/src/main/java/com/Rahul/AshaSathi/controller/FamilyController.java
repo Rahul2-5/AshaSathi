@@ -24,6 +24,8 @@ import java.util.List;
 @RequiredArgsConstructor
 @Slf4j
 public class FamilyController {
+
+    public static final String OWNERSHIP_HEADER = "X-AshaSathi-Family-Ownership";
     
     private final FamilyService familyService;
     
@@ -91,7 +93,7 @@ public class FamilyController {
     @PreAuthorize("hasAnyRole('USER', 'ADMIN', 'ASHA')")
     public ResponseEntity<List<FamilyDetailsResponseDTO>> getFamilies() {
         List<FamilyDetailsResponseDTO> families = familyService.getAllFamilies();
-        return ResponseEntity.ok(families);
+        return ResponseEntity.ok().header(OWNERSHIP_HEADER, "strict-v1").body(families);
     }
     
     /**

@@ -1,8 +1,44 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// Key material is supplied by the owner outside Git. Relative paths are
+// resolved from frontend/android, regardless of the invoking directory.
+val signingProperties = Properties().apply {
+    val local = rootProject.file("key.properties")
+    if (local.isFile) local.inputStream().use { load(it) }
+}
+
+fun signingValue(property: String, environment: String): String? =
+    (providers.environmentVariable(environment).orNull
+        ?: signingProperties.getProperty(property))?.takeIf { it.isNotBlank() }
+
+val releaseStorePath = signingValue("storeFile", "ASHASATHI_SIGNING_STORE_FILE")
+val releaseStorePassword = signingValue("storePassword", "ASHASATHI_SIGNING_STORE_PASSWORD")
+val releaseKeyAlias = signingValue("keyAlias", "ASHASATHI_SIGNING_KEY_ALIAS")
+val releaseKeyPassword = signingValue("keyPassword", "ASHASATHI_SIGNING_KEY_PASSWORD")
+val releaseStore = releaseStorePath?.let { rootProject.file(it) }
+
+val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+    doLast {
+        if (releaseStore?.isFile != true ||
+            releaseStorePassword == null || releaseKeyAlias == null || releaseKeyPassword == null) {
+            throw GradleException(
+                "Android release signing is not configured. Supply your release/upload keystore " +
+                "through the ASHASATHI_SIGNING_* environment variables or the ignored " +
+                "frontend/android/key.properties file. See docs/QA_AND_RELEASE.md."
+            )
+        }
+        if (releaseStore?.name.equals("debug.keystore", ignoreCase = true) ||
+            releaseKeyAlias.equals("androiddebugkey", ignoreCase = true)) {
+            throw GradleException("Debug keys are not allowed for Android release signing.")
+        }
+    }
 }
 
 android {
@@ -30,14 +66,25 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            storeFile = releaseStore
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }
+
+// Debug builds, IDE sync and check tasks do not require a release keystore.
+tasks.matching { it.name == "preReleaseBuild" || it.name == "validateSigningRelease" }
+    .configureEach { dependsOn(verifyReleaseSigning) }
 
 flutter {
     source = "../.."

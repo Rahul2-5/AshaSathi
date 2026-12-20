@@ -21,7 +21,9 @@ import 'package:frontend/widgets/custom_bottom_nav_bar.dart';
 class _Auth extends Fake implements AuthService {}
 
 class _Login extends LoginNotifier {
-  _Login(this.session) : super(_Auth());
+  _Login(this.session) : super(_Auth()) {
+    state = LoginState(token: 'fixture');
+  }
   Future<String?> session;
   int lookups = 0;
 

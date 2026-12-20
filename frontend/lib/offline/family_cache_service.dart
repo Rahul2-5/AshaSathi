@@ -7,16 +7,23 @@ import 'app_database_offline.dart';
 
 class FamilyCacheService {
   static const _scopeKey = '_cachedBySession';
+  static const _ownershipKey = '_familyOwnership';
+  static const strictRosterHeader = 'x-ashasathi-family-ownership';
+  static const strictRosterVersion = 'strict-v1';
 
   static bool _owned(Map<String, Object?> row, String scope) {
     final payload = jsonDecode(row['payload'] as String);
-    return payload is Map && payload[_scopeKey] == scope;
+    return payload is Map &&
+        payload[_scopeKey] == scope &&
+        payload[_ownershipKey] == strictRosterVersion;
   }
 
   Future<void> saveFamilies(
     List<FamilyRecord> families, {
     required String scope,
+    required String ownershipVersion,
   }) async {
+    if (ownershipVersion != strictRosterVersion) return;
     final db = await AppDatabaseOffline().database;
     final now = DateTime.now().millisecondsSinceEpoch;
     await db.transaction((txn) async {
@@ -31,23 +38,15 @@ class FamilyCacheService {
       for (final family in families) {
         await txn.insert(AppDatabaseOffline.cachedFamilyTable, {
           'familyId': family.id,
-          'payload': jsonEncode({...family.toJson(), _scopeKey: scope}),
+          'payload': jsonEncode({
+            ...family.toJson(),
+            _scopeKey: scope,
+            _ownershipKey: strictRosterVersion,
+          }),
           'updatedAt': now,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     });
-  }
-
-  Future<void> upsertFamily(
-    FamilyRecord family, {
-    required String scope,
-  }) async {
-    final db = await AppDatabaseOffline().database;
-    await db.insert(AppDatabaseOffline.cachedFamilyTable, {
-      'familyId': family.id,
-      'payload': jsonEncode({...family.toJson(), _scopeKey: scope}),
-      'updatedAt': DateTime.now().millisecondsSinceEpoch,
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<void> removeFamilyById(int familyId, {required String scope}) async {

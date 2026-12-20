@@ -1,121 +1,139 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart';
+
 import 'package:frontend/config/app_config.dart';
 import 'package:http/http.dart' as http;
 
 import '../task/task_model.dart';
-import 'task_offline_dao.dart';
 import 'connectivity_service.dart';
+import 'task_account_scope.dart';
+import 'task_offline_dao.dart';
 
 class TaskSyncService {
-  final TaskOfflineDao _dao = TaskOfflineDao();
-  final ConnectivityService _connectivity = ConnectivityService();
+  TaskSyncService({
+    String? baseUrl,
+    ConnectivityService? connectivity,
+    this.isCurrentSession,
+  }) : baseUrl = baseUrl ?? AppConfig.tasksBaseUrl,
+       _connectivity = connectivity ?? ConnectivityService();
+
+  final String baseUrl;
+  final ConnectivityService _connectivity;
+  final bool Function(String)? isCurrentSession;
   static const _requestTimeout = Duration(seconds: 30);
+  static final _runningScope = <String>{};
 
-  static String get baseUrl => AppConfig.tasksBaseUrl;
+  bool _active(String token) =>
+      token.isNotEmpty && (isCurrentSession?.call(token) ?? true);
 
-  /// Returns true ONLY if real sync happened
-  Future<bool> sync(String token) async {
-    if (!await _connectivity.isOnline()) return false;
-
-    // 🔹 SYNC PENDING/UPDATED TASKS
-    final pendingTasks = await _dao.getPendingOrUpdated();
-    debugPrint("[TaskSync] Syncing ${pendingTasks.length} pending tasks");
-
-    var allSynced = true;
-    for (final task in pendingTasks) {
-      try {
-        final isCreate = task.serverId == null;
-        final response = isCreate
-            ? await http.post(
-                Uri.parse(baseUrl),
-                headers: {
-                  "Content-Type": "application/json",
-                  "Authorization": "Bearer $token",
-                },
-                body: jsonEncode({
-                  "title": task.title,
-                  "description": task.description ?? "",
-                  "status": task.status,
-                }),
-              ).timeout(_requestTimeout)
-            : await http.put(
-                Uri.parse("$baseUrl/${task.serverId}"),
-                headers: {
-                  "Content-Type": "application/json",
-                  "Authorization": "Bearer $token",
-                },
-                body: jsonEncode({
-                  "title": task.title,
-                  "description": task.description ?? "",
-                  "status": task.status,
-                }),
-              ).timeout(_requestTimeout);
-
-        debugPrint('[TaskSync] POST ${response.statusCode}');
-        if (response.statusCode == 200 || response.statusCode == 201 || response.statusCode == 204) {
-          if (isCreate) {
-            final row = jsonDecode(response.body);
-            final serverId = row["id"];
-            await _dao.markSynced(
-              localId: task.localId!,
-              serverId: serverId,
-              createdDate: TaskModel.calendarDay(row["createdDate"]),
-            );
-            debugPrint("[TaskSync] Task ${task.localId} created with server ID: $serverId");
-          } else {
-            await _dao.markSynced(
-              localId: task.localId!,
-              serverId: task.serverId!,
-            );
-            debugPrint("[TaskSync] Task ${task.localId} updated on server");
-          }
-        } else {
-          allSynced = false;
-          debugPrint('[TaskSync] failed to sync task ${task.localId}: ${response.statusCode}');
-        }
-      } catch (e) {
-        allSynced = false;
-        debugPrint("Error syncing task ${task.localId}: $e");
-      }
-    }
-
-    // 🔹 SYNC DELETED TASKS
-    final deletedTasks = await _dao.getDeleted();
-    debugPrint("[TaskSync] Syncing ${deletedTasks.length} deleted tasks");
-
-    for (final task in deletedTasks) {
-      if (task.serverId == null) {
-        await _dao.hardDeleteByUuid(task.uuid);
-        continue;
-      }
-
-      try {
-        final response = await http.delete(
-          Uri.parse("$baseUrl/${task.serverId}"),
-          headers: {"Authorization": "Bearer $token"},
-        ).timeout(_requestTimeout);
-
-        if (response.statusCode == 200 || response.statusCode == 204) {
-          // Hard delete from local storage after successful deletion on backend
-          await _dao.hardDeleteByUuid(task.uuid);
-          debugPrint("[TaskSync] Task ${task.uuid} deleted from server");
-        } else {
-          allSynced = false;
-          debugPrint('[TaskSync] failed to delete task ${task.uuid}: ${response.statusCode}');
-        }
-      } catch (e) {
-        allSynced = false;
-        debugPrint("Error deleting task ${task.uuid}: $e");
-      }
-    }
-
-    return allSynced;
+  Future<bool> _denied(http.Response response, String token) async {
+    if (response.statusCode != 401 && response.statusCode != 403) return false;
+    await TaskAccountScope.reject(token, tasksUrl: baseUrl);
+    return true;
   }
 
-  /// Reset sync: clears all offline task data
-  Future<void> resetAllData() async {
-    await _dao.clearAllData();
-    debugPrint("[TaskSync] All offline task data cleared");
+  Future<bool> sync(String token) async {
+    if (!_active(token) || !await _connectivity.isOnline()) return false;
+    final scope = await TaskAccountScope.forToken(token, tasksUrl: baseUrl);
+    // An existing installation must refresh the account from the server before
+    // handling local writes. An unattributed legacy queue is never read here.
+    if (!_active(token) || scope == null || !_runningScope.add(scope)) {
+      return false;
+    }
+    final dao = TaskOfflineDao(scope);
+    final headers = {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer $token',
+    };
+    try {
+      var ok = true;
+      for (final task in await dao.getPendingOrUpdated()) {
+        // The token is captured when a job starts, never read from a new login.
+        if (!_active(token)) return false;
+        try {
+          final creating = task.serverId == null;
+          final body = jsonEncode({
+            'title': task.title,
+            'description': task.description ?? '',
+            'status': task.status,
+          });
+          final response =
+              await (creating
+                      ? http.post(
+                          Uri.parse(baseUrl),
+                          headers: headers,
+                          body: body,
+                        )
+                      : http.put(
+                          Uri.parse('$baseUrl/${task.serverId}'),
+                          headers: headers,
+                          body: body,
+                        ))
+                  .timeout(_requestTimeout);
+          if (await _denied(response, token)) return false;
+          if (response.statusCode != 200 &&
+              response.statusCode != 201 &&
+              response.statusCode != 204) {
+            ok = false;
+            continue;
+          }
+
+          final local = task.localId;
+          if (local == null) {
+            ok = false;
+            continue;
+          }
+          if (creating) {
+            final row = jsonDecode(response.body) as Map<String, dynamic>;
+            final id = int.tryParse('${row['id']}');
+            if (id == null || id <= 0) {
+              ok = false;
+              continue;
+            }
+            // A response submitted with the former token may finish after
+            // switching sessions; acknowledge only the original account row.
+            await dao.markSynced(
+              localId: local,
+              serverId: id,
+              createdDate: TaskModel.calendarDay(row['createdDate']),
+            );
+          } else {
+            await dao.markSynced(localId: local, serverId: task.serverId!);
+          }
+        } catch (_) {
+          ok = false;
+        }
+      }
+      for (final task in await dao.getDeleted()) {
+        if (!_active(token)) return false;
+        if (task.serverId == null) {
+          await dao.hardDeleteByUuid(task.uuid);
+          continue;
+        }
+        try {
+          final response = await http
+              .delete(Uri.parse('$baseUrl/${task.serverId}'), headers: headers)
+              .timeout(_requestTimeout);
+          if (await _denied(response, token)) return false;
+          if (response.statusCode == 200 ||
+              response.statusCode == 204 ||
+              response.statusCode == 404) {
+            await dao.hardDeleteByUuid(task.uuid);
+          } else {
+            ok = false;
+          }
+        } catch (_) {
+          ok = false;
+        }
+      }
+      return ok && _active(token);
+    } finally {
+      _runningScope.remove(scope);
+    }
+  }
+
+  Future<void> resetForToken(String token) async {
+    final scope = await TaskAccountScope.forToken(token, tasksUrl: baseUrl);
+    if (!_active(token) || scope == null) throw const TaskSessionRequired();
+    await TaskOfflineDao(scope).clearAllData();
   }
 }

@@ -3,6 +3,7 @@ package com.Rahul.AshaSathi.service;
 import com.Rahul.AshaSathi.entity.Patient;
 import com.Rahul.AshaSathi.repository.PatientRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.UrlResource;
 import org.springframework.web.multipart.MultipartFile;
@@ -26,13 +27,14 @@ public class PatientPhotoService {
         this.patientRepository = patientRepository;
     }
 
+    @Transactional
     public void uploadPatientPhoto(
             Long patientId,
             MultipartFile file,
             Long userId
     ) throws IOException {
 
-        Patient patient = patientRepository.findByIdAndUserId(patientId, userId)
+        Patient patient = patientRepository.findForUpdateByIdAndUserId(patientId, userId)
                 .orElseThrow(() -> new RuntimeException("Patient not found"));
 
         Path patientDir = Paths.get(UPLOAD_DIR, patientId.toString());

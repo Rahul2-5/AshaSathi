@@ -8,6 +8,7 @@ import lombok.NoArgsConstructor;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 
 @Entity
 @Table(name = "patients")
@@ -72,14 +73,25 @@ public class Patient {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
+    public LocalDateTime getUpdatedAt() {
+        // Give even imported legacy records a comparable baseline without
+        // writing old rows or inventing a recent modification time.
+        return updatedAt != null ? updatedAt
+                : createdAt != null ? createdAt : LocalDateTime.of(1970, 1, 1, 0, 0);
+    }
+
     @PrePersist
     protected void onCreate() {
-        createdAt = LocalDateTime.now();
-        updatedAt = LocalDateTime.now();
+        createdAt = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
+        updatedAt = createdAt;
     }
 
     @PreUpdate
     protected void onUpdate() {
-        updatedAt = LocalDateTime.now();
+        // PostgreSQL stores microsecond precision. Send a timestamp that survives
+        // a database round trip exactly and advances even within one clock tick.
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
+        LocalDateTime next = getUpdatedAt().plus(1, ChronoUnit.MICROS);
+        updatedAt = now.isAfter(next) ? now : next;
     }
 }

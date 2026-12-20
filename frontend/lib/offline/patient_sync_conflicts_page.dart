@@ -15,7 +15,7 @@ enum PatientConflictVersion { device, server }
 
 abstract interface class PatientConflictRepository {
   Future<List<PatientOfflineEntity>> load();
-  Future<void> resolve(int localId, PatientConflictVersion version);
+  Future<void> resolve(PatientOfflineEntity reviewed, PatientConflictVersion version);
 }
 
 final patientConflictRepositoryProvider = Provider<PatientConflictRepository>(
@@ -35,16 +35,16 @@ class _StoredPatientConflicts implements PatientConflictRepository {
   }
 
   @override
-  Future<void> resolve(int localId, PatientConflictVersion version) async {
+  Future<void> resolve(PatientOfflineEntity reviewed, PatientConflictVersion version) async {
     final login = _ref.read(loginProvider.notifier);
     final patients = _ref.read(patientListProvider.notifier);
     final token = await login.getValidToken();
     if (token == null || token.isEmpty) throw StateError('Session required');
     if (version == PatientConflictVersion.device) {
-      await _sync.resolveConflictKeepLocal(localId: localId, token: token);
+      await _sync.resolveConflictKeepLocal(localId: reviewed.localId!, token: token, reviewed: reviewed);
       await patients.loadPatients(token);
     } else {
-      await _sync.resolveConflictKeepServer(localId: localId, token: token);
+      await _sync.resolveConflictKeepServer(localId: reviewed.localId!, token: token, reviewed: reviewed);
       await patients.loadPatients(token);
     }
   }
@@ -135,7 +135,7 @@ class _PatientSyncConflictsPageState
       if (accepted != true || !mounted) return;
       setState(() => _resolving = true);
       final repo = ref.read(patientConflictRepositoryProvider);
-      await repo.resolve(id, version);
+      await repo.resolve(item, version);
       if (!mounted) return;
       await _load();
       if (!mounted) return;

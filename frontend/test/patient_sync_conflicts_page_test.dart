@@ -42,8 +42,8 @@ class _Records implements PatientConflictRepository {
   Future<List<PatientOfflineEntity>> load() async => [...records];
 
   @override
-  Future<void> resolve(int localId, PatientConflictVersion version) async {
-    calls.add((localId, version));
+  Future<void> resolve(PatientOfflineEntity reviewed, PatientConflictVersion version) async {
+    calls.add((reviewed.localId!, version));
     if (fail) throw StateError('private transport details');
     records = [];
   }

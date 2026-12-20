@@ -13,7 +13,8 @@ class AppDatabaseOffline {
   static const String _dbName = 'asha_sathi_offline.db';
 
   static const String patientTable = 'patients';
-  static const String taskTable = 'tasks';
+  static const String taskTable = 'tasks'; // Legacy, unverified owner.
+  static const String scopedTaskTable = 'account_tasks';
   static const String pendingFamilyTable = 'pending_families';
   static const String cachedFamilyTable = 'cached_families';
 
@@ -29,7 +30,7 @@ class AppDatabaseOffline {
 
     return openDatabase(
       path,
-      version: 7,
+      version: 8,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -63,7 +64,8 @@ class AppDatabaseOffline {
         retryCount INTEGER NOT NULL DEFAULT 0,
         lastError TEXT,
         baseHash TEXT,
-        conflictServerPayload TEXT
+        conflictServerPayload TEXT,
+        serverVersion TEXT
       )
     ''');
 
@@ -83,11 +85,19 @@ class AppDatabaseOffline {
     ''');
 
     await _createFamilyTables(db);
+    await _createScopedTaskTable(db);
   }
 
   // ================= MIGRATION =================
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 8) {
+      await _createScopedTaskTable(db);
+      await _addColumnIfMissing(
+        db, table: patientTable, column: 'serverVersion', definition: 'TEXT',
+      );
+    }
+
     if (oldVersion < 3) {
       await db.execute('''
         CREATE TABLE IF NOT EXISTS $taskTable (
@@ -178,6 +188,27 @@ class AppDatabaseOffline {
     if (oldVersion < 7) {
       await _createFamilyTables(db);
     }
+  }
+
+  Future<void> _createScopedTaskTable(Database db) async {
+    // Rows in the old tasks table contain no trusted owner. Preserve them,
+    // but never read/adopt them into another account's cache automatically.
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $scopedTaskTable (
+        localId INTEGER PRIMARY KEY AUTOINCREMENT,
+        accountScope TEXT NOT NULL,
+        uuid TEXT NOT NULL,
+        serverId INTEGER,
+        title TEXT NOT NULL,
+        description TEXT,
+        status TEXT NOT NULL,
+        createdDate TEXT NOT NULL,
+        syncStatus INTEGER NOT NULL,
+        updatedAt INTEGER NOT NULL,
+        UNIQUE (accountScope, uuid),
+        UNIQUE (accountScope, serverId)
+      )
+    ''');
   }
 
   Future<void> _createFamilyTables(Database db) async {

@@ -1,7 +1,9 @@
 package com.Rahul.AshaSathi.service;
 
+import com.Rahul.AshaSathi.dto.CreateTaskRequest;
 import com.Rahul.AshaSathi.dto.TaskResponse;
 import com.Rahul.AshaSathi.entity.Task;
+import com.Rahul.AshaSathi.entity.User;
 import com.Rahul.AshaSathi.repository.TaskRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,7 +21,12 @@ public class TaskService {
         this.taskRepo = taskRepo;
     }
 
-    public Task createTask(Task task) {
+    public Task createTask(CreateTaskRequest request, User owner) {
+        Task task = new Task();
+        task.setTitle(request.title());
+        task.setDescription(request.description());
+        task.setStatus(request.status());
+        task.setUser(owner);
         task.setCreatedDate(LocalDate.now().toString());
         return taskRepo.save(task);
     }

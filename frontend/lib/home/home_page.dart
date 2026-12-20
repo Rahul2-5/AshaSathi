@@ -49,7 +49,10 @@ class _HomePageState extends ConsumerState<HomePage> {
     super.initState();
 
     _patientSyncService = PatientSyncService();
-    _taskSyncService = TaskSyncService();
+    _taskSyncService = TaskSyncService(
+      isCurrentSession: (token) =>
+          mounted && ref.read(loginProvider).token == token,
+    );
     _connectivityService = ConnectivityService();
     _refreshConnectivityStatus();
     unawaited(_refreshOwnedSyncStatus());
@@ -559,6 +562,8 @@ class _HomePageState extends ConsumerState<HomePage> {
         ref.read(dashboardBootstrapProvider).isSyncing) {
       return;
     }
+    final approvedToken = await ref.read(loginProvider.notifier).getValidToken();
+    if (!mounted || approvedToken == null) return;
     final didConfirm = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -585,10 +590,13 @@ class _HomePageState extends ConsumerState<HomePage> {
       );
       return;
     }
+    final token = await ref.read(loginProvider.notifier).getValidToken();
+    if (!mounted || token == null || token != approvedToken) return;
     final patients = ref.read(patientListProvider.notifier);
     try {
+      await _taskSyncService.resetForToken(token);
+      if (!mounted || ref.read(loginProvider).token != token) return;
       await _patientSyncService.resetAllData();
-      await _taskSyncService.resetAllData();
       await _refreshOwnedSyncStatus();
       if (!mounted) return;
       patients.clearRoster();
