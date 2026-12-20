@@ -141,37 +141,41 @@ This leads to:
 ## 🚀 Getting Started
 
 ### Prerequisites
-- Flutter SDK  
-- Java (JDK 17+)  
-- Android Studio / VS Code  
 
----
+- Flutter 3.47.9 for a reproducible QA build
+- JDK 21 for the Spring Boot backend
+- Android Studio, IntelliJ IDEA or VS Code
 
-### Installation
+### Development setup
+
+Open the repository root's [`pom.xml`](pom.xml) as the Maven project and select
+JDK 21. Make backend changes in [`Backend/src/main/`](Backend/src/main) and run
+backend builds/tests from the repository root. The nested `Backend/pom.xml`
+is a compatibility entry point for the same code; use the root POM for CI,
+the root test suite and release verification.
 
 ```bash
-# Clone the repository
 git clone https://github.com/Rahul2-5/AshaSathi.git
-
-# Navigate to project
 cd AshaSathi
 
-# Install dependencies
-flutter pub get
+# Verify Java against the isolated QA database configured in docs/QA_AND_RELEASE.md.
+bash ./mvnw verify
 
-# Run the app
+# Run Flutter after setting up the local QA backend.
+cd frontend
+flutter pub get --enforce-lockfile
 flutter run
+```
 
-📂 Project Structure
-AshaSathi/
-│── lib/
-│   ├── screens/
-│   ├── models/
-│   ├── services/
-│   ├── database/
-│── backend/
-│── assets/
-│── pubspec.yaml
+### Repository layout
+
+- `frontend/` — Flutter application and Flutter tests.
+- `Backend/src/main/` — the actively maintained Spring Boot source and resources.
+- `src/test/` — Java tests run by the repository-root Maven project.
+- `ocr-service/` — the separate Python OCR service.
+- [`archive/legacy-spring-backend/`](archive/legacy-spring-backend/README.md) —
+  historical, excluded from builds and releases. Never use it as an IDE
+  source root or as a database migration.
 
 🔒 Project Status
 

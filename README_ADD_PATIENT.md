@@ -77,8 +77,8 @@ static const String apiBaseUrl = 'http://localhost:8080';
 
 ### 3. Start Spring Boot
 ```bash
-cd Backend
-mvn spring-boot:run
+# Run from the repository root (see docs/QA_AND_RELEASE.md)
+bash ./mvnw spring-boot:run
 ```
 
 ### 4. Run Flutter
@@ -230,10 +230,10 @@ Navigate to the `AddPatientWizardScreen`
 - [ ] Copy all 7 Spring Boot files to `Backend/src/main/java/com/Rahul/AshaSathi/`
 - [ ] Update `app_config.dart` with backend URL
 - [ ] Run `flutter pub get && dart run build_runner build`
-- [ ] Run `mvn clean install` in Backend
+- [ ] Run `bash ./mvnw verify` from the repository root with the QA database configured
 - [ ] Update `application.properties` with database config
 - [ ] Add route to `AddPatientWizardScreen` in navigation
-- [ ] Run backend: `mvn spring-boot:run`
+- [ ] Run backend from the repository root: `bash ./mvnw spring-boot:run`
 - [ ] Run frontend: `flutter run`
 - [ ] Test the complete flow
 

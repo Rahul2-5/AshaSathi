@@ -93,10 +93,16 @@ class PatientSyncService {
   static bool _syncing = false;
 
   Future<bool> _owned(String token, PatientOfflineEntity patient) =>
-      DraftSessionProvenance.owns(
-        token,
-        DraftSessionProvenance.patientKey(patient.uuid),
-      );
+      patient.syncStatus == SyncStatusOffline.deleted
+      ? DraftSessionProvenance.owns(
+          token,
+          DraftSessionProvenance.patientDeletionKey(patient.uuid),
+          allowAccountRecovery: false,
+        )
+      : DraftSessionProvenance.owns(
+          token,
+          DraftSessionProvenance.patientKey(patient.uuid),
+        );
 
   Future<List<PatientOfflineEntity>> _ownedRows(
     String token,
@@ -727,6 +733,9 @@ class PatientSyncService {
         )
         .timeout(_requestTimeout);
     if (res.statusCode != 200) {
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        await DraftSessionProvenance.reject(token);
+      }
       throw StateError(
         'Cannot verify the server patient list (HTTP ${res.statusCode})',
       );

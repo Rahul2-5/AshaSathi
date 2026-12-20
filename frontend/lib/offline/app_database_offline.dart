@@ -2,8 +2,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 
 class AppDatabaseOffline {
-  static final AppDatabaseOffline _instance =
-      AppDatabaseOffline._internal();
+  static final AppDatabaseOffline _instance = AppDatabaseOffline._internal();
 
   factory AppDatabaseOffline() => _instance;
   AppDatabaseOffline._internal();
@@ -30,7 +29,7 @@ class AppDatabaseOffline {
 
     return openDatabase(
       path,
-      version: 8,
+      version: 9,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -94,8 +93,28 @@ class AppDatabaseOffline {
     if (oldVersion < 8) {
       await _createScopedTaskTable(db);
       await _addColumnIfMissing(
-        db, table: patientTable, column: 'serverVersion', definition: 'TEXT',
+        db,
+        table: patientTable,
+        column: 'serverVersion',
+        definition: 'TEXT',
       );
+    }
+
+    if (oldVersion < 9) {
+      for (final column in const {
+        'revision': 'INTEGER NOT NULL DEFAULT 0',
+        'clientRequestId': 'TEXT',
+        'createRevision': 'INTEGER',
+        'createBody': 'TEXT',
+      }.entries) {
+        await _addColumnIfMissing(
+          db,
+          table: scopedTaskTable,
+          column: column.key,
+          definition: column.value,
+        );
+      }
+      await _createTaskRequestIndex(db);
     }
 
     if (oldVersion < 3) {
@@ -198,6 +217,10 @@ class AppDatabaseOffline {
         localId INTEGER PRIMARY KEY AUTOINCREMENT,
         accountScope TEXT NOT NULL,
         uuid TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0,
+        clientRequestId TEXT,
+        createRevision INTEGER,
+        createBody TEXT,
         serverId INTEGER,
         title TEXT NOT NULL,
         description TEXT,
@@ -209,6 +232,14 @@ class AppDatabaseOffline {
         UNIQUE (accountScope, serverId)
       )
     ''');
+    await _createTaskRequestIndex(db);
+  }
+
+  Future<void> _createTaskRequestIndex(Database db) async {
+    await db.execute(
+      'CREATE UNIQUE INDEX IF NOT EXISTS account_task_request ON '
+      '$scopedTaskTable(accountScope, clientRequestId)',
+    );
   }
 
   Future<void> _createFamilyTables(Database db) async {

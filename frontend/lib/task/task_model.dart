@@ -25,6 +25,7 @@ class TaskModel {
   final String description;
   final TaskStatus status;
   final String? createdDate;
+  final bool needsSyncReview;
 
   TaskModel({
     this.id,
@@ -33,6 +34,7 @@ class TaskModel {
     required this.description,
     required this.status,
     this.createdDate,
+    this.needsSyncReview = false,
   });
 
   // Java returns a LocalDate. Keep that calendar day, without a timezone

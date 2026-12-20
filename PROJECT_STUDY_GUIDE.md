@@ -42,7 +42,7 @@ It is built as **three cooperating services**:
 | Service | Tech | Responsibility |
 |---|---|---|
 | **Frontend** | Flutter / Dart (`frontend/lib/`) | Mobile UI, local SQLite DB, sync engine |
-| **Backend** | Spring Boot / Java 21 (`src/main/java/...`) | REST API, auth, PostgreSQL persistence, AI orchestration |
+| **Backend** | Spring Boot / Java 21 (`Backend/src/main/java/...`) | REST API, auth, PostgreSQL persistence, AI orchestration |
 | **OCR service** | Python / FastAPI (`ocr-service/`) | PaddleOCR text extraction + Gemini medical parsing |
 
 ---
@@ -559,7 +559,7 @@ Every entry in `pubspec.yaml`, why it exists, and the alternative you’d mentio
 
 ## 12. Backend — Spring Boot Architecture
 
-The backend (`src/main/java/com/Rahul/AshaSathi/`) is a classic **layered Spring Boot** app. Entry point:
+The backend (`Backend/src/main/java/com/Rahul/AshaSathi/`) is a classic **layered Spring Boot** app. Use the repository-root `pom.xml` on Java 21 to build it and run tests; the archived backend is historical only. Entry point:
 
 ```java
 @SpringBootApplication

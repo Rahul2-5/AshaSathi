@@ -16,6 +16,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:uuid/uuid.dart';
 
 const base = 'https://tasks-fixture.invalid/api/tasks';
 const sessionA = 'synthetic-A';
@@ -35,6 +36,7 @@ TaskOfflineEntity draft(String uuid, String title, {int? serverId}) =>
       status: 'PENDING',
       createdDate: '2026-12-17',
       serverId: serverId,
+      clientRequestId: serverId == null ? const Uuid().v4() : null,
     );
 
 void main() {
@@ -103,7 +105,7 @@ void main() {
     'scoped offline lists retain other queues and do not adopt legacy rows',
     () async {
       final db = await AppDatabaseOffline().database;
-      expect(await db.getVersion(), 8);
+      expect(await db.getVersion(), 9);
       final patientColumns = await db.rawQuery('PRAGMA table_info(patients)');
       expect(
         patientColumns.any((row) => row['name'] == 'serverVersion'),
@@ -211,24 +213,41 @@ void main() {
       final started = Completer<void>();
       final allowFirst = Completer<http.Response>();
       final seen = <(String?, String, String)>[];
+      const contract = {'X-AshaSathi-Task-Contract': 'idempotent-v1'};
+      final originalBody = Completer<Map<String, dynamic>>();
+      http.Response receipt(Map<String, dynamic> payload, int id) =>
+          http.Response(
+            jsonEncode({
+              'id': id,
+              'clientRequestId': payload['clientRequestId'],
+              'createdDate': payload['createdDate'],
+            }),
+            201,
+            headers: contract,
+          );
       await http.runWithClient(
         () async {
           final original = sync.sync(sessionA);
           await started.future;
           active = sessionB;
           expect(await sync.sync(sessionB), isTrue);
-          allowFirst.complete(http.Response('{"id":40}', 201));
+          allowFirst.complete(receipt(await originalBody.future, 40));
           expect(await original, isFalse);
         },
         () => MockClient((req) async {
-          final title = (jsonDecode(req.body) as Map)['title'] as String;
+          if (req.method == 'GET') {
+            return http.Response('[]', 200, headers: contract);
+          }
+          final payload = jsonDecode(req.body) as Map<String, dynamic>;
+          final title = payload['title'] as String;
           final bearer = req.headers['authorization'];
           seen.add((bearer, req.method, title));
           if (bearer == 'Bearer $sessionA') {
+            originalBody.complete(payload);
             started.complete();
             return allowFirst.future;
           }
-          return http.Response('{"id":41}', 201);
+          return receipt(payload, 41);
         }),
       );
       expect(seen, [

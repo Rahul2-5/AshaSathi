@@ -49,8 +49,10 @@ You should see: `{"status":"healthy","ocr_model_loaded":true,"gemini_ready":true
    ```bash
    heroku config:set OCR_SERVICE_URL=https://<new-domain> --app ashasathi-backend
    ```
-4. Gemini key: stored in `src/main/resources/application-secrets.properties` and on
-   Heroku as `GEMINI_API_KEY`. Both services auto-ignore the old expired key.
+4. For local backend configuration, use the ignored properties file under
+   `Backend/src/main/resources/` or the configured environment variables;
+   the separate Python service reads `GEMINI_API_KEY` from its environment.
+   Never put credentials in the archived Java tree or commit them.
 
 ## Notes
 

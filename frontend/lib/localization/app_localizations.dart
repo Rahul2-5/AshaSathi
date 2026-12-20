@@ -53,6 +53,7 @@ class AppLocalizations {
       'task.unknownStatus': 'Status not recorded',
       'task.chooseStatus': 'Choose a status before saving.',
       'task.untitled': 'Untitled task',
+      'task.syncReview': 'Check the online list before recreating this task.',
       'patient.notRecorded': 'Not recorded',
       'patients.showingSaved': 'Showing records saved on this device. The server could not be reached.',
       'sync.clearDevice': 'Clear data on this device',

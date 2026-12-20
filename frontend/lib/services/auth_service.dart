@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:frontend/config/app_config.dart';
 import 'package:frontend/offline/task_account_scope.dart';
+import 'package:frontend/offline/draft_session_provenance.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
@@ -23,7 +24,7 @@ class AuthService {
 
     if (response.statusCode == 200) {
       final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return await _rememberTaskAccount(body);
+      return await _rememberOfflineAccount(body, AppConfig.apiBaseUrl);
     }
 
     final error = response.body.trim();
@@ -41,10 +42,24 @@ class AuthService {
     throw Exception('Login failed. Try again');
   }
 
-  Future<String> _rememberTaskAccount(Map<String, dynamic> body) async {
+  Future<String> _rememberOfflineAccount(
+    Map<String, dynamic> body,
+    String verifiedOrigin,
+  ) async {
     final token = body['token'] as String;
     try {
-      await TaskAccountScope.remember(token, body['userId']);
+      await DraftSessionProvenance.rememberVerifiedAccount(
+        token,
+        body['userId'],
+        verifiedOrigin: verifiedOrigin,
+      );
+    } catch (_) {
+      // Keep a usable sign-in even if draft provenance cannot be persisted.
+    }
+    try {
+      if (verifiedOrigin == AppConfig.apiBaseUrl) {
+        await TaskAccountScope.remember(token, body['userId']);
+      }
     } catch (_) {
       // Authentication can continue without offline-task access.
     }
@@ -176,7 +191,7 @@ class AuthService {
 
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body) as Map<String, dynamic>;
-        return await _rememberTaskAccount(body);
+        return await _rememberOfflineAccount(body, AppConfig.googleAuthBaseUrl);
       }
 
       final backendError = response.body.trim().isEmpty

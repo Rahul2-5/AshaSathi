@@ -36,56 +36,25 @@ Configure the following environment variables (Config Vars) in your Heroku Dashb
 
 ---
 
-## 3. Database Migration & Setup
+## 3. Database Changes
 
-The Medical Vision Agent relies on PostgreSQL and the `fuzzystrmatch` extension for Levenshtein-based fuzzy drug matching.
+The old Medical Vision SQL formerly under the root `src/main/resources/` is
+[archived](archive/legacy-spring-backend/README.md) and is **not a supported
+migration**: it creates `medical_document`, while the active backend maps
+`medical_documents`. Do not run it against a deployed database. Validate
+database changes and any approved reference data for a fresh environment against
+the current entities in `Backend/src/main/` on a disposable QA database. This
+archival change does not provide new schema migrations or reference seed data.
 
-### Step 1: Provision Heroku Postgres
-Attach a Postgres database to your Spring Boot app:
-```bash
-heroku addons:create heroku-postgresql:essential-0 --app ashasathi-backend
-```
+## 4. Spring Boot Build and Release Entry Point
 
-### Step 2: Enable fuzzystrmatch & Seed Data
-Before starting the backend, connect to the Heroku database and run the migration script:
-```bash
-# Connect to Heroku Postgres CLI
-heroku pg:psql --app ashasathi-backend
-
-# In the psql prompt, run:
-CREATE EXTENSION IF NOT EXISTS fuzzystrmatch;
-```
-
-Then apply the `src/main/resources/db/V2__medical_vision.sql` script to set up schema tables (`medical_document`, `medicine`, `lab_result`, `ocr_line`) and seed master tables (`drug_master`, `lab_reference_ranges`):
-```bash
-heroku pg:psql --app ashasathi-backend < src/main/resources/db/V2__medical_vision.sql
-```
-
----
-
-## 4. Deploying the Spring Boot App
-
-The project contains a root-level `Procfile` and `system.properties` pointing to Java 21.
-
-### Step 1: Login and Set App
-```bash
-heroku login
-heroku git:remote -a ashasathi-backend
-```
-
-### Step 2: Push to Heroku
-Deploy the code to the Heroku remote:
-```bash
-git add .
-git commit -m "Deploy Medical Vision Agent with Gemini 2.5 Flash support"
-git push heroku master
-```
-
-Heroku will automatically:
-1. Detect the Java application.
-2. Build the JAR using `mvnw clean install` (ignoring tests by default if configured, or running them).
-3. Start the application using the command defined in the `Procfile`:
-   `web: java -Dserver.port=$PORT -jar target/AshaSathi-0.0.1-SNAPSHOT.jar`
+Heroku's Java build uses the repository-root `pom.xml`, which compiles
+`Backend/src/main/java/` and includes `Backend/src/main/resources/`. The root
+`system.properties` configures Java 21. The root `Procfile` starts
+`target/AshaSathi-0.0.1-SNAPSHOT.jar` with the platform's port. Import the root
+POM locally and run the [QA checks](docs/QA_AND_RELEASE.md) against isolated
+test data. The nested `Backend/pom.xml` is for compatibility and does not run
+the repository-root Java test suite. The archived root tree is not deployed.
 
 ---
 

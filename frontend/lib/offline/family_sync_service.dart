@@ -5,11 +5,15 @@ import 'package:http/http.dart' as http;
 
 import '../config/app_config.dart';
 import 'connectivity_service.dart';
+import 'draft_session_provenance.dart';
 import 'family_offline_service.dart';
 import 'patient_offline_dao.dart';
 
 class FamilySyncService {
-  final ConnectivityService _connectivity = ConnectivityService();
+  FamilySyncService({ConnectivityService? connectivity})
+    : _connectivity = connectivity ?? ConnectivityService();
+
+  final ConnectivityService _connectivity;
   final FamilyOfflineService _offlineService = FamilyOfflineService();
   final PatientOfflineDao _patientOfflineDao = PatientOfflineDao();
 
@@ -32,6 +36,10 @@ class FamilySyncService {
     for (final family in pending) {
       final localId = family['localId'] as int;
       try {
+        final key = FamilyOfflineService.provenanceKey(family);
+        if (key == null || !await DraftSessionProvenance.owns(token, key)) {
+          continue;
+        }
         final response = await http
             .post(
               Uri.parse('${AppConfig.apiBaseUrl}/api/families'),
@@ -46,6 +54,10 @@ class FamilySyncService {
             )
             .timeout(const Duration(seconds: 30));
 
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          await DraftSessionProvenance.reject(token);
+          break;
+        }
         if (response.statusCode != 200 && response.statusCode != 201) continue;
         final members = (family['patients'] as List<dynamic>? ?? const [])
             .whereType<Map>()
