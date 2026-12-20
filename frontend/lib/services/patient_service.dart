@@ -7,6 +7,7 @@ import 'package:frontend/config/app_config.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
 
 import '../patient/family_model.dart';
 import '../patient/patient_model.dart';
@@ -38,7 +39,6 @@ class PatientService {
   // successfully received the exact ID and UUID together in /api/patients.
   // Never persist the bearer token in preferences.
   static const _verifiedRosterKey = 'patient_roster_verified_v1';
-  static const _localPatientsKey = 'patient_roster_local_v1';
 
   static String _rosterPair(int id, String uuid) => '$id:$uuid';
   static String _sessionScope(String token) =>
@@ -50,14 +50,6 @@ class PatientService {
     return rows?.firstOrNull == scope ? rows!.skip(1).toSet() : {};
   }
 
-  Future<void> _rememberLocalPatients(String token, List<String> uuids) async {
-    if (token.isEmpty || uuids.isEmpty) return;
-    final scope = _sessionScope(token);
-    final prefs = await SharedPreferences.getInstance();
-    final previous = await _sessionRosterKeys(_localPatientsKey, scope);
-    await prefs.setStringList(_localPatientsKey, [scope, ...{...previous, ...uuids}]);
-  }
-
   static String get baseUrl => AppConfig.patientsBaseUrl;
 
   final ConnectivityService _connectivity;
@@ -67,7 +59,7 @@ class PatientService {
   final FamilyOfflineService _familyOfflineService = FamilyOfflineService();
 
   Future<PatientRoster> getPatients(String token) async {
-    if (token.isEmpty) {
+    if (token.isEmpty || await DraftSessionProvenance.isRejected(token)) {
       return const PatientRoster([], source: PatientRosterSource.signInRequired);
     }
     final cache = await _offlineDao.getAll();
@@ -88,17 +80,16 @@ class PatientService {
           _patientFromCache(p),
     ];
     final scope = _sessionScope(token);
-    final savedLocalUuids = await _sessionRosterKeys(_localPatientsKey, scope);
+    final ownedLocalUuids = localOnlyModels.map((p) => p.uuid).toSet();
 
     Future<PatientRoster> savedRoster() async {
       final pairs = await _sessionRosterKeys(_verifiedRosterKey, scope);
       final records = cache.where((patient) {
         final id = patient.serverId;
-        return id == null
-            ? savedLocalUuids.contains(patient.uuid)
-            : pairs.contains(_rosterPair(id, patient.uuid)) &&
-                (patient.syncStatus == SyncStatusOffline.synced ||
-                    ownedChanges.contains(patient));
+        if (id == null) return ownedLocalUuids.contains(patient.uuid);
+        return ownedChanges.contains(patient) ||
+            (patient.syncStatus == SyncStatusOffline.synced &&
+                pairs.contains(_rosterPair(id, patient.uuid)));
       }).map(_patientFromCache).toList();
       return PatientRoster(
         records,
@@ -118,10 +109,9 @@ class PatientService {
       if (res.statusCode == 401 || res.statusCode == 403) {
         try {
           final prefs = await SharedPreferences.getInstance();
-          for (final key in [_verifiedRosterKey, _localPatientsKey]) {
-            if (prefs.getStringList(key)?.firstOrNull == scope) {
-              await prefs.remove(key);
-            }
+          await DraftSessionProvenance.reject(token);
+          if (prefs.getStringList(_verifiedRosterKey)?.firstOrNull == scope) {
+            await prefs.remove(_verifiedRosterKey);
           }
         } catch (_) {
           // In particular, never display the cache after explicit rejection.
@@ -180,7 +170,8 @@ class PatientService {
       final deleted = [
         for (final p in await _offlineDao.getDeleted())
           if (await DraftSessionProvenance.owns(
-              token, DraftSessionProvenance.patientKey(p.uuid))) p,
+              token, DraftSessionProvenance.patientDeletionKey(p.uuid),
+              allowAccountRecovery: false)) p,
       ];
       final deletedIds = deleted
           .map((p) => p.serverId)
@@ -237,7 +228,7 @@ class PatientService {
       // a server identity. Older, unattributed rows remain stored, not exposed
       // on another user's roster.
       for (final local in localOnlyModels) {
-        if (local.id == null && savedLocalUuids.contains(local.uuid) &&
+        if (local.id == null &&
             !deletedUuids.contains(local.uuid)) {
           merged.putIfAbsent(local.uuid, () => local);
         }
@@ -284,12 +275,22 @@ class PatientService {
       );
   }
 
-  Future<bool> authorizePatientMutation(Patient patient, String token) async {
+  Future<bool> authorizePatientMutation(
+    Patient patient,
+    String token, {
+    bool forDeletion = false,
+  }) async {
     if (token.isEmpty) return false;
     final key = DraftSessionProvenance.patientKey(patient.uuid);
     final knownLocal = await DraftSessionProvenance.owns(token, key);
     final id = patient.id;
-    if (id == null) return knownLocal;
+    final writeKey = forDeletion
+        ? DraftSessionProvenance.patientDeletionKey(patient.uuid)
+        : key;
+    if (id == null) {
+      return knownLocal && (!forDeletion ||
+          await DraftSessionProvenance.record(token, writeKey));
+    }
     final roster = await _sessionRosterKeys(
       _verifiedRosterKey, _sessionScope(token),
     );
@@ -300,10 +301,14 @@ class PatientService {
     ].where((row) => row.uuid == patient.uuid || row.serverId == id);
     if (matching.any((row) =>
         row.uuid != patient.uuid || row.serverId != id ||
-        (row.syncStatus != SyncStatusOffline.synced && !knownLocal))) {
+        (row.syncStatus == SyncStatusOffline.deleted
+            ? !forDeletion
+            : row.syncStatus != SyncStatusOffline.synced && !knownLocal))) {
       return false;
     }
-    return DraftSessionProvenance.record(token, key, replace: true);
+    // This is a fresh user action against the authenticated roster. Older
+    // tombstones are never rebound by a read, sign-in, or background sync.
+    return DraftSessionProvenance.record(token, writeKey, replace: true);
   }
 
   Future<String?> _cachePatientPhotoIfNeeded({
@@ -400,87 +405,76 @@ class PatientService {
     Map<String, dynamic> payload,
     String token,
   ) async {
-    if (token.isEmpty) return false;
+    if (token.isEmpty || await DraftSessionProvenance.isRejected(token)) return false;
     int? pendingFamilyLocalId;
     final membersForUpload = <Map<String, dynamic>>[];
     try {
       debugPrint('Submitting family registration');
-      final familyInfo = payload['familyInfo'] as Map<String, dynamic>?;
+      final rawFamilyInfo = payload['familyInfo'] as Map<String, dynamic>?;
       final patients = payload['patients'] as List<dynamic>?;
+      if (rawFamilyInfo == null || patients == null) return false;
+      // This value is persisted before any request and reused after reauth.
+      final requestId = const Uuid().v4();
+      final familyInfo = {...rawFamilyInfo, 'clientRequestId': requestId};
 
-      // Persist each member in the patient table so Recent Patients can read it.
-      if (familyInfo != null && patients != null) {
-        final now = DateTime.now().millisecondsSinceEpoch;
-        final cacheUuids = <String>[];
-        for (var index = 0; index < patients.length; index++) {
-          final rawPatient = patients[index];
-          if (rawPatient is! Map<String, dynamic>) {
-            continue;
-          }
+      // Persist each member so Recent Patients can show its owner's drafts.
+      final now = DateTime.now().millisecondsSinceEpoch;
+      for (var index = 0; index < patients.length; index++) {
+        final rawPatient = patients[index];
+        if (rawPatient is! Map<String, dynamic>) {
+          continue;
+        }
 
-          final cacheUuid = 'local-$now-$index';
-          await _offlineDao.upsert(
-            PatientOfflineEntity(
-              uuid: cacheUuid,
-              name: (rawPatient['patientName'] ?? '').toString(),
-              gender: (rawPatient['gender'] ?? '').toString(),
-              age: int.tryParse((rawPatient['age'] ?? 0).toString()) ?? 0,
-              dateOfBirth: (rawPatient['dateOfBirth'] ?? '').toString(),
-              address: (rawPatient['address'] ?? '').toString(),
-              description: (rawPatient['notes'] ?? '').toString(),
-              phoneNumber: (rawPatient['phoneNumber'] ?? '').toString(),
-              photoPath: rawPatient['photoPath']?.toString(),
-              caste: (rawPatient['caste'] ?? '').toString(),
-              isPregnant: rawPatient['isPregnant'] == true,
-              monthsOfPregnancy: rawPatient['monthsOfPregnancy'] is int
-                  ? rawPatient['monthsOfPregnancy'] as int
-                  : int.tryParse(
-                      (rawPatient['monthsOfPregnancy'] ?? '').toString(),
+        final cacheUuid = 'local-$now-$index-$requestId';
+        await _offlineDao.upsert(
+          PatientOfflineEntity(
+            uuid: cacheUuid,
+            name: (rawPatient['patientName'] ?? '').toString(),
+            gender: (rawPatient['gender'] ?? '').toString(),
+            age: int.tryParse((rawPatient['age'] ?? 0).toString()) ?? 0,
+            dateOfBirth: (rawPatient['dateOfBirth'] ?? '').toString(),
+            address: (rawPatient['address'] ?? '').toString(),
+            description: (rawPatient['notes'] ?? '').toString(),
+            phoneNumber: (rawPatient['phoneNumber'] ?? '').toString(),
+            photoPath: rawPatient['photoPath']?.toString(),
+            caste: (rawPatient['caste'] ?? '').toString(),
+            isPregnant: rawPatient['isPregnant'] == true,
+            monthsOfPregnancy: rawPatient['monthsOfPregnancy'] is int
+                ? rawPatient['monthsOfPregnancy'] as int
+                : int.tryParse(
+                    (rawPatient['monthsOfPregnancy'] ?? '').toString(),
+                  ),
+            expectedDeliveryDate: (rawPatient['expectedDeliveryDate'] ?? '')
+                .toString(),
+            declinedHealthInfo: rawPatient['declinedHealthInfo'] == true,
+            diseases: rawPatient['diseases'] is Map
+                ? Map<String, bool>.from(
+                    (rawPatient['diseases'] as Map).map(
+                      (key, value) => MapEntry(key.toString(), value == true),
                     ),
-              expectedDeliveryDate: (rawPatient['expectedDeliveryDate'] ?? '')
-                  .toString(),
-              declinedHealthInfo: rawPatient['declinedHealthInfo'] == true,
-              diseases: rawPatient['diseases'] is Map
-                  ? Map<String, bool>.from(
-                      (rawPatient['diseases'] as Map).map(
-                        (key, value) => MapEntry(key.toString(), value == true),
-                      ),
-                    )
-                  : const {},
-            ),
-          );
-          if (!await DraftSessionProvenance.record(
-              token, DraftSessionProvenance.patientKey(cacheUuid))) {
-            return false;
-          }
-          cacheUuids.add(cacheUuid);
-          membersForUpload.add({...rawPatient, 'clientTempId': cacheUuid});
+                  )
+                : const {},
+          ),
+        );
+        if (!await DraftSessionProvenance.record(
+            token, DraftSessionProvenance.patientKey(cacheUuid))) {
+          return false;
         }
-        await _rememberLocalPatients(token, cacheUuids);
+        membersForUpload.add({...rawPatient, 'clientTempId': cacheUuid});
       }
 
-      // 🔴 OFFLINE-FIRST: Save to local storage using FamilyOfflineService
-      try {
-        if (familyInfo != null && patients != null) {
-          pendingFamilyLocalId = await _familyOfflineService.saveFamilyOffline(
-            familyInfo: familyInfo,
-            patients: membersForUpload,
-            token: token,
-          );
-          debugPrint(
-            '✅ Family saved to offline storage via FamilyOfflineService',
-          );
-        }
-      } catch (e) {
-        debugPrint('⚠️ Warning: Could not save family offline: $e');
-        // Continue anyway - will try online submission
-      }
+      // A request without durable owner proof must not go online.
+      pendingFamilyLocalId = await _familyOfflineService.saveFamilyOffline(
+        familyInfo: familyInfo,
+        patients: membersForUpload,
+        token: token,
+      );
 
       // 🟢 ONLINE: Try to submit to backend
       final isOnline = await _connectivity.isOnline();
       if (!isOnline) {
         debugPrint('🔴 Offline: Family saved locally, will sync when online');
-        return pendingFamilyLocalId != null;
+        return true;
       }
 
       final response = await http
@@ -490,7 +484,11 @@ class PatientService {
               'Authorization': 'Bearer $token',
               'Content-Type': 'application/json',
             },
-            body: jsonEncode({...payload, 'patients': membersForUpload}),
+            body: jsonEncode({
+              ...payload,
+              'familyInfo': familyInfo,
+              'patients': membersForUpload,
+            }),
           )
           .timeout(
             const Duration(seconds: 30),
@@ -500,6 +498,10 @@ class PatientService {
           );
 
       debugPrint('Family registration response: ${response.statusCode}');
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        await DraftSessionProvenance.reject(token);
+        return false;
+      }
 
       if (response.statusCode == 201 || response.statusCode == 200) {
         debugPrint('✅ Family registered successfully online');
@@ -508,27 +510,22 @@ class PatientService {
         );
         // Clear offline records since it's now synced
         try {
-          if (pendingFamilyLocalId != null) {
-            await _familyOfflineService.deletePendingFamily(
-              pendingFamilyLocalId,
-            );
-          }
+          await _familyOfflineService.deletePendingFamily(pendingFamilyLocalId);
         } catch (_) {
           // Ignore errors in cleanup
         }
         return true;
       } else {
-        debugPrint('⚠️ Family registration online failed: ${response.body}');
-        debugPrint('Family registration online failed: ${response.statusCode}');
+        debugPrint('Family registration could not be confirmed.');
         // Keep in offline storage for retry
-        return pendingFamilyLocalId != null;
+        return true;
       }
-    } on TimeoutException catch (e) {
-      debugPrint('Timeout during family registration: ${e.message}');
+    } on TimeoutException {
+      debugPrint('Timeout during family registration.');
       // Keep in offline storage for retry
       return pendingFamilyLocalId != null;
-    } catch (e) {
-      debugPrint('Error during family registration: $e');
+    } catch (_) {
+      debugPrint('Unable to confirm family registration.');
       // Keep in offline storage for retry
       return pendingFamilyLocalId != null;
     }
@@ -551,7 +548,7 @@ class PatientService {
 
   Future<List<FamilyRecord>> _readFamilies(String token) async {
     final scope = DraftSessionProvenance.scopeId(token);
-    if (scope == null) return [];
+    if (scope == null || await DraftSessionProvenance.isRejected(token)) return [];
     final isOnline = await _connectivity.isOnline();
 
     // 🔴 STEP 1: Load pending offline families (always available)
@@ -611,6 +608,7 @@ class PatientService {
 
       if (response.statusCode == 401 || response.statusCode == 403) {
         // Do not restore local or cached data after explicit access denial.
+        await DraftSessionProvenance.reject(token);
         return [];
       }
       if (response.statusCode != 200) {
@@ -764,8 +762,8 @@ class PatientService {
     if (!isSessionCurrent() || token.isEmpty) return FamilyDeletionStatus.rejected;
     if (familyId < -1) {
       final localId = -familyId - 1;
-      if (!await DraftSessionProvenance.owns(
-          token, DraftSessionProvenance.familyKey(localId)) ||
+      final ownedDrafts = await _familyOfflineService.getPendingFamiliesFor(token);
+      if (!ownedDrafts.any((draft) => draft['localId'] == localId) ||
           !isSessionCurrent()) {
         return FamilyDeletionStatus.rejected;
       }

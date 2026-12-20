@@ -168,6 +168,15 @@ class TaskCard extends ConsumerWidget {
                     ),
                   ),
                 ),
+                if (task.needsSyncReview) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    context.l10n.tr('task.syncReview'),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 Text(
                   context.l10n.tr('task.taskDescription'),
@@ -652,6 +661,13 @@ class TaskCard extends ConsumerWidget {
                     ),
                   ),
                 ),
+                if (task.needsSyncReview) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    context.l10n.tr('task.syncReview'),
+                    style: TextStyle(color: scheme.error, fontSize: 13),
+                  ),
+                ],
                 if (task.description.trim().isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Padding(

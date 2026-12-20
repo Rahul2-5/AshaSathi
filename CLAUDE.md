@@ -74,5 +74,5 @@ For a full rebuild from scratch:
 
 AshaSathi is a Flutter healthcare companion app (Riverpod + SQLite offline-first) with:
 - **Frontend**: Flutter/Dart (`frontend/lib/`)
-- **Backend**: Spring Boot Java (`Backend/src/`)
+- **Backend**: Spring Boot Java (`Backend/src/main/`); import the repository-root `pom.xml` on JDK 21. Tests run from root `src/test/`. Do not index or build `archive/legacy-spring-backend/` as active source. Older graph snapshots may still point to the former root `src/main/`; use the active source paths above.
 - **OCR Service**: Python FastAPI + PaddleOCR + Gemini AI (`ocr-service/`)

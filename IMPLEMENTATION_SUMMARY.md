@@ -255,9 +255,9 @@ dart run build_runner build
 
 ### 3. Build and Run Backend
 ```bash
-cd Backend
-mvn clean install
-mvn spring-boot:run
+# Run from the repository root (see docs/QA_AND_RELEASE.md)
+bash ./mvnw verify
+bash ./mvnw spring-boot:run
 ```
 
 ### 4. Run Flutter App

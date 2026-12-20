@@ -70,6 +70,9 @@ The following are already configured in pom.xml. Verify they exist:
 
 ### For Android Studio / IntelliJ IDEA:
 
+Open the repository-root `pom.xml` as the Maven project using JDK 21. Use the
+source roots imported from Maven; keep `archive/legacy-spring-backend/` excluded.
+
 1. Enable Annotations Processing:
    ```
    Settings → Build, Execution, Deployment → 
@@ -119,7 +122,8 @@ flutter pub get
 dart run build_runner build --help
 
 # Spring Boot build
-mvn clean install -DskipTests
+# From the repository root, with the isolated QA database configured
+bash ./mvnw verify
 ```
 
 All dependencies are now configured for the Add Patient Wizard implementation!

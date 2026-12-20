@@ -46,7 +46,9 @@ Flutter App (UI) ──offline writes──> SQLite (local DB)
 ## Project Structure
 
 - `frontend/` — Flutter app (UI, providers, offline sync, widgets)
-- `Backend/` / `src/` — Spring Boot API (auth, patients, families, medical documents)
+- `Backend/src/main/` — active Spring Boot API (auth, patients, families, medical documents)
+- `src/test/` — Java tests for the repository-root Maven project
+- [`archive/legacy-spring-backend/`](../archive/legacy-spring-backend/README.md) — previous implementation, not compiled or deployed
 - `ocr-service/` — Python FastAPI service for document OCR and Gemini-based extraction
 
 ## Status

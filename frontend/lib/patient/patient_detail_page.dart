@@ -1252,7 +1252,7 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
     final patientNotifier = ref.read(patientListProvider.notifier);
 
     if (token == null ||
-        !await PatientService().authorizePatientMutation(_patient, token)) {
+        !await PatientService().authorizePatientMutation(_patient, token, forDeletion: true)) {
       if (context.mounted) {
         AppSnackbar.error(context,
             message: context.l10n.tr('patient.draftNotVerified'));

@@ -132,7 +132,14 @@ void main() {
         status: 'COMPLETED',
       );
       final pending = (await dao.getPendingOrUpdated()).single;
-      await dao.markSynced(localId: pending.localId!, serverId: 1);
+      expect(
+        await dao.markSynced(
+          localId: pending.localId!,
+          serverId: 1,
+          expectedRevision: pending.revision,
+        ),
+        isTrue,
+      );
       final tasks = await http.runWithClient(
         () => service.fetchTodayTasks('synthetic-token'),
         () => MockClient(
@@ -234,15 +241,12 @@ void main() {
           ),
         ),
       );
-      expect(result.map((x) => x.id), unorderedEquals([7, 8]));
-      final incomplete = result.singleWhere((x) => x.id == 7);
+      expect(result.map((x) => x.id), [8]);
+      final incomplete = (await dao.find(serverId: 7))!;
       expect(incomplete.createdDate, '2026-12-16');
-      expect(incomplete.status, TaskStatus.unknown);
-      expect(incomplete.isOpen, isFalse);
-      expect(incomplete.isCompleted, isFalse);
+      expect(TaskStatus.parse(incomplete.status), TaskStatus.unknown);
       expect(incomplete.description, isEmpty);
       expect(incomplete.title, isEmpty);
-      expect(incomplete.toJson, throwsStateError);
       expect(
         result.singleWhere((x) => x.id == 8).status,
         TaskStatus.inProgress,

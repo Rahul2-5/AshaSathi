@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
 
 import 'app_database_offline.dart';
 import 'draft_session_provenance.dart';
@@ -15,8 +16,12 @@ class FamilyOfflineService {
   }) async {
     final db = await AppDatabaseOffline().database;
     final now = DateTime.now().millisecondsSinceEpoch;
+    final proposed = familyInfo['clientRequestId'];
+    final requestId = proposed is String && proposed.trim().isNotEmpty
+        ? proposed.trim()
+        : const Uuid().v4();
     final payload = {
-      'familyInfo': familyInfo,
+      'familyInfo': {...familyInfo, 'clientRequestId': requestId},
       'patients': patients,
       'createdAt': now,
       'syncAttempts': 0,
@@ -32,7 +37,7 @@ class FamilyOfflineService {
     if (token != null &&
         !await DraftSessionProvenance.record(
           token,
-          DraftSessionProvenance.familyKey(localId),
+          DraftSessionProvenance.familyKey(localId, requestId: requestId),
         )) {
       throw StateError('Could not record this family registration session.');
     }
@@ -57,20 +62,23 @@ class FamilyOfflineService {
     }).toList();
   }
 
+  static String? provenanceKey(Map<String, dynamic> family) {
+    final info = family['familyInfo'];
+    final requestId = info is Map ? info['clientRequestId'] : null;
+    final id = family['localId'];
+    // Include the immutable request ID as well as the SQLite row ID. A
+    // restored or reset database must not reuse another draft's proof.
+    if (id is! int || requestId is! String || requestId.isEmpty) return null;
+    return DraftSessionProvenance.familyKey(id, requestId: requestId);
+  }
+
   Future<List<Map<String, dynamic>>> getPendingFamiliesFor(String token) async {
     final families = await getPendingFamilies();
-    final result = <Map<String, dynamic>>[];
-    for (final family in families) {
-      final id = family['localId'];
-      if (id is int &&
-          await DraftSessionProvenance.owns(
-            token,
-            DraftSessionProvenance.familyKey(id),
-          )) {
-        result.add(family);
-      }
-    }
-    return result;
+    return [
+      for (final family in families)
+        if (provenanceKey(family) case final key?)
+          if (await DraftSessionProvenance.owns(token, key)) family,
+    ];
   }
 
   Future<void> replacePendingFamilies(

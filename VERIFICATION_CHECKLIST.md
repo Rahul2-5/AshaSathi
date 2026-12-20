@@ -26,7 +26,7 @@ Use this checklist to verify that everything is integrated correctly.
 - [ ] `pom.xml` has JPA dependency
 - [ ] `pom.xml` has Lombok dependency
 - [ ] `pom.xml` has SQLite JDBC driver
-- [ ] Run `mvn clean install` (no errors)
+- [ ] Run `bash ./mvnw verify` from the repository root (use the isolated QA database)
 
 ---
 
@@ -98,8 +98,8 @@ Verify:
 
 ### Spring Boot Build
 ```bash
-cd Backend
-mvn clean install -DskipTests
+# Run from the repository root (see docs/QA_AND_RELEASE.md)
+bash ./mvnw verify
 ```
 
 Verify:
@@ -114,8 +114,8 @@ Verify:
 
 ### Start Spring Boot Backend
 ```bash
-cd Backend
-mvn spring-boot:run
+# Run from the repository root (see docs/QA_AND_RELEASE.md)
+bash ./mvnw spring-boot:run
 ```
 
 Verify:

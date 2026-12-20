@@ -172,7 +172,7 @@ void main() {
     expect(rejected.source, PatientRosterSource.signInRequired);
     expect(rejected.patients, isEmpty);
     online = false;
-    expect((await read()).source, PatientRosterSource.unavailable);
+    expect((await read()).source, PatientRosterSource.signInRequired);
   });
 
   test(

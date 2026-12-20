@@ -63,6 +63,8 @@ public class SecurityConfig {
         config.setExposedHeaders(List.of(
                 "Authorization",
                 TaskController.ACCOUNT_ID_HEADER,
+                TaskController.TASK_CONTRACT_HEADER,
+                TaskController.WORKDAY_HEADER,
                 PatientController.WRITE_VERSION_HEADER,
                 FamilyController.OWNERSHIP_HEADER));
         config.setAllowCredentials(false);

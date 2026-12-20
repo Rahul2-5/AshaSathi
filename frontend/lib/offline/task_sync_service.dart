@@ -3,10 +3,13 @@ import 'dart:convert';
 import 'package:frontend/config/app_config.dart';
 import 'package:http/http.dart' as http;
 
-import '../task/task_model.dart';
+import '../task/task_workday.dart';
 import 'connectivity_service.dart';
+import 'sync_status_offline.dart';
 import 'task_account_scope.dart';
 import 'task_offline_dao.dart';
+import 'task_offline_entity.dart';
+import 'task_sync_contract.dart';
 
 class TaskSyncService {
   TaskSyncService({
@@ -19,11 +22,16 @@ class TaskSyncService {
   final String baseUrl;
   final ConnectivityService _connectivity;
   final bool Function(String)? isCurrentSession;
-  static const _requestTimeout = Duration(seconds: 30);
-  static final _runningScope = <String>{};
+  static const _requestTimeout = Duration(seconds: 20);
+  static final _runningScope = <String, Future<bool>>{};
 
   bool _active(String token) =>
       token.isNotEmpty && (isCurrentSession?.call(token) ?? true);
+
+  Map<String, String> _headers(String token) => {
+    'Content-Type': 'application/json',
+    'Authorization': 'Bearer $token',
+  };
 
   Future<bool> _denied(http.Response response, String token) async {
     if (response.statusCode != 401 && response.statusCode != 403) return false;
@@ -34,106 +42,195 @@ class TaskSyncService {
   Future<bool> sync(String token) async {
     if (!_active(token) || !await _connectivity.isOnline()) return false;
     final scope = await TaskAccountScope.forToken(token, tasksUrl: baseUrl);
-    // An existing installation must refresh the account from the server before
-    // handling local writes. An unattributed legacy queue is never read here.
-    if (!_active(token) || scope == null || !_runningScope.add(scope)) {
+    if (!_active(token) || scope == null) return false;
+
+    // Serialize every writer for this account, including mutations arriving
+    // during reconnect. A new edit gets its own pass rather than disappearing.
+    final previous = _runningScope[scope];
+    final operation = () async {
+      if (previous != null) {
+        try {
+          await previous;
+        } catch (_) {
+          // The previous request could not complete; its rows remain queued.
+        }
+      }
+      if (!_active(token) ||
+          await TaskAccountScope.forToken(token, tasksUrl: baseUrl) != scope) {
+        return false;
+      }
+      return _drain(token, scope);
+    }();
+    _runningScope[scope] = operation;
+    try {
+      return await operation;
+    } finally {
+      if (identical(_runningScope[scope], operation)) {
+        _runningScope.remove(scope);
+      }
+    }
+  }
+
+  Future<bool> _supportsCreates(String token, String scope) async {
+    try {
+      final response = await http
+          .get(Uri.parse('$baseUrl/today'), headers: _headers(token))
+          .timeout(_requestTimeout);
+      if (await _denied(response, token)) return false;
+      final reported = TaskAccountScope.accountHeader(response.headers);
+      if (reported != null &&
+          await TaskAccountScope.remember(token, reported, tasksUrl: baseUrl) !=
+              scope) {
+        return false;
+      }
+      return response.statusCode == 200 &&
+          TaskSyncContract.isSupported(response.headers);
+    } catch (_) {
       return false;
     }
-    final dao = TaskOfflineDao(scope);
-    final headers = {
-      'Content-Type': 'application/json',
-      'Authorization': 'Bearer $token',
-    };
-    try {
-      var ok = true;
-      for (final task in await dao.getPendingOrUpdated()) {
-        // The token is captured when a job starts, never read from a new login.
-        if (!_active(token)) return false;
-        try {
-          final creating = task.serverId == null;
-          final body = jsonEncode({
-            'title': task.title,
-            'description': task.description ?? '',
-            'status': task.status,
-          });
-          final response =
-              await (creating
-                      ? http.post(
-                          Uri.parse(baseUrl),
-                          headers: headers,
-                          body: body,
-                        )
-                      : http.put(
-                          Uri.parse('$baseUrl/${task.serverId}'),
-                          headers: headers,
-                          body: body,
-                        ))
-                  .timeout(_requestTimeout);
-          if (await _denied(response, token)) return false;
-          if (response.statusCode != 200 &&
-              response.statusCode != 201 &&
-              response.statusCode != 204) {
-            ok = false;
-            continue;
-          }
+  }
 
-          final local = task.localId;
-          if (local == null) {
-            ok = false;
-            continue;
-          }
-          if (creating) {
-            final row = jsonDecode(response.body) as Map<String, dynamic>;
-            final id = int.tryParse('${row['id']}');
-            if (id == null || id <= 0) {
-              ok = false;
-              continue;
-            }
-            // A response submitted with the former token may finish after
-            // switching sessions; acknowledge only the original account row.
-            await dao.markSynced(
-              localId: local,
-              serverId: id,
-              createdDate: TaskModel.calendarDay(row['createdDate']),
-            );
-          } else {
-            await dao.markSynced(localId: local, serverId: task.serverId!);
-          }
-        } catch (_) {
-          ok = false;
+  Future<bool> _drain(String token, String scope) async {
+    final dao = TaskOfflineDao(scope);
+    final headers = _headers(token);
+    final attempted = <(int, int)>{};
+    bool? createSupported;
+    for (var pass = 0; pass < 4; pass++) {
+      if (!_active(token)) return false;
+      final queued = await dao.getQueuedChanges();
+      if (queued.isEmpty) return true;
+      var progressed = false;
+
+      for (final item in queued) {
+        if (!_active(token) ||
+            await TaskAccountScope.forToken(token, tasksUrl: baseUrl) !=
+                scope) {
+          return false;
         }
-      }
-      for (final task in await dao.getDeleted()) {
-        if (!_active(token)) return false;
-        if (task.serverId == null) {
-          await dao.hardDeleteByUuid(task.uuid);
+        final localId = item.localId;
+        if (localId == null ||
+            item.syncStatus == SyncStatusOffline.conflict ||
+            !attempted.add((localId, item.revision))) {
           continue;
         }
+
         try {
-          final response = await http
-              .delete(Uri.parse('$baseUrl/${task.serverId}'), headers: headers)
-              .timeout(_requestTimeout);
-          if (await _denied(response, token)) return false;
-          if (response.statusCode == 200 ||
-              response.statusCode == 204 ||
-              response.statusCode == 404) {
-            await dao.hardDeleteByUuid(task.uuid);
+          if (item.serverId == null) {
+            // A v8 create has no verifiable receipt. It may already exist
+            // on an older server; leave it for explicit user review.
+            if (item.clientRequestId == null) continue;
+            createSupported ??= await _supportsCreates(token, scope);
+            if (createSupported != true || !_active(token)) continue;
+            final attempt = await dao.stageCreate(localId);
+            if (attempt == null || !_active(token)) continue;
+            final acknowledged = await _create(token, attempt, dao);
+            progressed = acknowledged || progressed;
+            // After a create, a newer edit/delete may use the same local
+            // revision but now has a server ID and needs a different verb.
+            if (acknowledged && attempt.revision != attempt.createRevision) {
+              attempted.remove((localId, item.revision));
+            }
+          } else if (item.syncStatus == SyncStatusOffline.deleted) {
+            final response = await http
+                .delete(
+                  Uri.parse('$baseUrl/${item.serverId}'),
+                  headers: headers,
+                )
+                .timeout(_requestTimeout);
+            if (await _denied(response, token)) return false;
+            if (const [200, 204, 404].contains(response.statusCode)) {
+              progressed =
+                  await dao.acknowledgeDelete(
+                    localId: localId,
+                    expectedRevision: item.revision,
+                  ) ||
+                  progressed;
+            }
           } else {
-            ok = false;
+            final response = await http
+                .put(
+                  Uri.parse('$baseUrl/${item.serverId}'),
+                  headers: headers,
+                  body: jsonEncode({
+                    'title': item.title,
+                    'description': item.description ?? '',
+                    'status': item.status,
+                  }),
+                )
+                .timeout(_requestTimeout);
+            if (await _denied(response, token)) return false;
+            if (response.statusCode == 200 || response.statusCode == 204) {
+              final acknowledged = await dao.markSynced(
+                localId: localId,
+                serverId: item.serverId!,
+                expectedRevision: item.revision,
+              );
+              // Even if another edit beat the ACK, a follow-up pass can
+              // dispatch the newer exact revision within the same session.
+              progressed =
+                  acknowledged ||
+                  !_active(token) ||
+                  (await dao.find(uuid: item.uuid))?.revision !=
+                      item.revision ||
+                  progressed;
+            }
           }
         } catch (_) {
-          ok = false;
+          // A missing reply is not proof of failure or success. Nothing clears.
         }
       }
-      return ok && _active(token);
-    } finally {
-      _runningScope.remove(scope);
+      if (!progressed) break;
     }
+    return _active(token) && (await dao.getQueuedChanges()).isEmpty;
+  }
+
+  Future<bool> _create(
+    String token,
+    TaskOfflineEntity attempt,
+    TaskOfflineDao dao,
+  ) async {
+    final response = await http
+        .post(
+          Uri.parse(baseUrl),
+          headers: _headers(token),
+          body: attempt.createBody,
+        )
+        .timeout(_requestTimeout);
+    if (await _denied(response, token) ||
+        !TaskSyncContract.isSupported(response.headers)) {
+      return false;
+    }
+    final code = response.statusCode;
+    if (code != 200 && code != 201 && code != 410) return false;
+    final row = jsonDecode(response.body);
+    if (row is! Map<String, dynamic> ||
+        row['clientRequestId'] != attempt.clientRequestId) {
+      return false;
+    }
+    final id = row['id'];
+    if (id is! int || id <= 0) return false;
+    if (code == 410
+        ? row['deleted'] != true
+        : TaskWorkday.parse(row['createdDate']) != attempt.createdDate) {
+      return false;
+    }
+    return dao.acknowledgeCreate(
+      localId: attempt.localId!,
+      requestId: attempt.clientRequestId!,
+      submittedRevision: attempt.createRevision!,
+      serverId: id,
+      serverDeleted: code == 410,
+    );
   }
 
   Future<void> resetForToken(String token) async {
     final scope = await TaskAccountScope.forToken(token, tasksUrl: baseUrl);
     if (!_active(token) || scope == null) throw const TaskSessionRequired();
+    if (_runningScope.containsKey(scope)) {
+      throw StateError(
+        'Wait for task sync to finish before clearing its cache.',
+      );
+    }
     await TaskOfflineDao(scope).clearAllData();
   }
 }
