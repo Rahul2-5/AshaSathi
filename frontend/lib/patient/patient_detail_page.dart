@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:frontend/config/app_config.dart';
@@ -13,6 +12,7 @@ import '../providers/login_provider.dart';
 import '../providers/patient_provider.dart';
 import '../offline/patient_offline_dao.dart';
 import '../offline/patient_sync_service.dart';
+import '../offline/sync_status_offline.dart';
 import '../offline/connectivity_service.dart';
 import '../screens/medical_vision/medical_vision_api.dart';
 import '../screens/medical_vision/lab_result_status.dart';
@@ -799,6 +799,7 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
   }
 
   Future<void> _showEditPatientDialog() async {
+    final editVersion = _patient.serverVersion;
     final formKey = GlobalKey<FormState>();
     final nameController = TextEditingController(text: _patient.name);
     final ageController = TextEditingController(text: _patient.hasKnownAge ? _patient.age.toString() : '');
@@ -1078,15 +1079,13 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
     );
 
     if (updated == null) return;
-    await _saveUpdatedPatient(updated);
+    await _saveUpdatedPatient(updated, editVersion);
   }
 
-  Future<void> _saveUpdatedPatient(Map<String, dynamic> updated) async {
+  Future<void> _saveUpdatedPatient(Map<String, dynamic> updated, String? editVersion) async {
     final token = await ref.read(loginProvider.notifier).getValidToken();
-    final connectivity = ConnectivityService();
     final dao = PatientOfflineDao();
     final patientNotifier = ref.read(patientListProvider.notifier);
-    var updatedOnline = false;
 
     try {
       if (token == null ||
@@ -1097,40 +1096,8 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
         }
         return;
       }
-      if (_patient.id != null &&
-          await connectivity.isOnline()) {
-        final res = await http.put(
-          Uri.parse('$baseUrl/api/patients/${_patient.id}'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-          },
-          body: jsonEncode({
-            'patientName': updated['name'],
-            'gender': updated['gender'],
-            'age': updated['age'],
-            'dateOfBirth': updated['dateOfBirth'],
-            'address': updated['address'],
-            'description': updated['description'],
-            'phoneNumber': updated['phoneNumber'],
-            'clientTempId': _patient.uuid,
-            'photoPath': _patient.photoPath,
-            'caste': _patient.caste,
-            'isPregnant': _patient.isPregnant,
-            'monthsOfPregnancy': _patient.monthsOfPregnancy,
-            'expectedDeliveryDate': _patient.expectedDeliveryDate,
-            'declinedHealthInfo': _patient.declinedHealthInfo,
-            'diseases': _patient.diseases,
-          }),
-        );
-
-        if (res.statusCode != 200) {
-          throw Exception('Failed to update notes: ${res.statusCode}');
-        }
-
-        updatedOnline = true;
-      }
-
+      // Persist the user's edit before attempting the network. Only the version
+      // the editor actually displayed may authorize a write.
       await dao.updatePatientByUuid(
         uuid: _patient.uuid,
         name: updated['name'],
@@ -1140,35 +1107,24 @@ class _PatientDetailPageState extends ConsumerState<PatientDetailPage> {
         address: updated['address'],
         phoneNumber: updated['phoneNumber'],
         description: updated['description'],
-        markPending: !updatedOnline,
+        expectedServerVersion: editVersion,
         serverId: _patient.id,
       );
-      await PatientSyncService().refreshSyncStatus(token: token);
-
-      if (!mounted) return;
-      setState(() {
-        _patient = Patient(
-          id: _patient.id,
-          uuid: _patient.uuid,
-          name: updated['name'],
-          gender: updated['gender'],
-          age: updated['age'],
-          dateOfBirth: updated['dateOfBirth'],
-          address: updated['address'],
-          description: updated['description'],
-          phoneNumber: updated['phoneNumber'],
-          photoPath: _patient.photoPath,
-          caste: _patient.caste,
-          isPregnant: _patient.isPregnant,
-          monthsOfPregnancy: _patient.monthsOfPregnancy,
-          expectedDeliveryDate: _patient.expectedDeliveryDate,
-          declinedHealthInfo: _patient.declinedHealthInfo,
-          diseases: _patient.diseases,
-        );
-      });
-      patientNotifier.upsertPatient(_patient);
-
-      AppSnackbar.success(context, context.l10n.tr('patient.updateSuccess'));
+      final sync = PatientSyncService();
+      await sync.sync(token);
+      final row = await dao.getByUuid(_patient.uuid);
+      if (!mounted || row == null) return;
+      final activeToken = await ref.read(loginProvider.notifier).getValidToken();
+      if (!mounted || activeToken != token) return;
+      final saved = Patient.fromOffline(row.toMap());
+      setState(() => _patient = saved);
+      patientNotifier.upsertPatient(saved);
+      final message = row.syncStatus == SyncStatusOffline.synced
+          ? 'patient.updateSuccess'
+          : row.syncStatus == SyncStatusOffline.conflict
+              ? 'patient.editConflictSaved'
+              : 'patient.editWaiting';
+      AppSnackbar.success(context, context.l10n.tr(message));
     } catch (e) {
       if (!mounted) return;
       AppSnackbar.error(

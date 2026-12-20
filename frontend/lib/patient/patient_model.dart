@@ -24,6 +24,9 @@ class Patient {
   final int?
   updatedAt; // timestamp for sorting recent patients (millisecondsSinceEpoch)
 
+  // Exact server-issued concurrency token, separate from the local sort clock.
+  final String? serverVersion;
+
   Patient({
     this.id,
     required this.uuid,
@@ -42,6 +45,7 @@ class Patient {
     this.diseases = const {},
     this.photoPath,
     this.updatedAt,
+    this.serverVersion,
   });
 
   static Map<String, bool> _parseDiseases(dynamic value) {
@@ -86,7 +90,13 @@ class Patient {
 
   static String _text(Object? value) => value is String ? value : '';
 
-  factory Patient.fromJson(Map<String, dynamic> json) {
+  static String? wireVersion(Object? value) =>
+      value is String && value.isNotEmpty ? value : null;
+
+  factory Patient.fromJson(Map<String, dynamic> json) =>
+      Patient._read(json, wireVersion(json['updatedAt']));
+
+  static Patient _read(Map<String, dynamic> json, String? version) {
     final rawId = _integer(json['id']);
     final id = rawId != null && rawId > 0 ? rawId : null;
     final uuid = [
@@ -119,15 +129,16 @@ class Patient {
           ? json['photoPath'] as String
           : null,
       updatedAt: _timestamp(json['updatedAt']),
+      serverVersion: version,
     );
   }
 
-  factory Patient.fromOffline(Map<String, dynamic> map) => Patient.fromJson({
+  factory Patient.fromOffline(Map<String, dynamic> map) => Patient._read({
     ...map,
     'id': map['serverId'],
     'patientName': map['name'],
     'isPregnant': map['isPregnant'] == true || map['isPregnant'] == 1,
     'declinedHealthInfo':
         map['declinedHealthInfo'] == true || map['declinedHealthInfo'] == 1,
-  });
+  }, wireVersion(map['serverVersion']));
 }

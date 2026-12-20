@@ -86,7 +86,9 @@ class DashboardBootstrapNotifier
   final Ref ref;
 
   final PatientSyncService _patientSyncService = PatientSyncService();
-  final TaskSyncService _taskSyncService = TaskSyncService();
+  late final TaskSyncService _taskSyncService = TaskSyncService(
+    isCurrentSession: (token) => mounted && ref.read(loginProvider).token == token,
+  );
   final FamilySyncService _familySyncService = FamilySyncService();
 
   Future<void> bootstrapDashboard() async {
@@ -147,21 +149,27 @@ class DashboardBootstrapNotifier
     try {
       if (!await ConnectivityService().isOnline()) return false;
       if (!mounted) return true;
+      final familyService = ref.read(familyPatientServiceProvider);
       final results = await Future.wait<Object>([
         _patientSyncService.sync(token),
         _taskSyncService.sync(token),
         _familySyncService.syncPendingFamilies(token),
+        familyService.syncPendingFamilyDeletions(
+          token,
+          isSessionCurrent: () => mounted && ref.read(loginProvider).token == token,
+        ),
       ]);
-      if (!mounted) return true;
+      if (!mounted || ref.read(loginProvider).token != token) return true;
       final status = PatientSyncService.syncStatus.value;
       final taskSynced = results[1] as bool;
       final familySynced = results[2] as int;
+      final deletionSync = results[3] as ({bool changed, bool complete});
 
       // Even a partially successful sync may have resolved other rows.
       await Future.wait([
         ref.read(patientListProvider.notifier).loadPatients(token),
-        if (taskSynced) ref.read(taskListProvider.notifier).loadTasks(token),
-        if (familySynced > 0)
+        ref.read(taskListProvider.notifier).loadTasks(token),
+        if (familySynced > 0 || deletionSync.changed)
           ref.read(familyListProvider.notifier).loadFamilies(token),
       ]);
 
@@ -169,7 +177,7 @@ class DashboardBootstrapNotifier
       final pendingFamilies = await FamilyOfflineService().getPendingFamiliesFor(token);
       return status.totalQueueCount == 0 &&
           taskSynced &&
-          pendingFamilies.isEmpty;
+          pendingFamilies.isEmpty && deletionSync.complete;
     } catch (_) {
       if (mounted) {
         state = state.copyWith(

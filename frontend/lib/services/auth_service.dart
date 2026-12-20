@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:frontend/config/app_config.dart';
+import 'package:frontend/offline/task_account_scope.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
@@ -22,7 +23,7 @@ class AuthService {
 
     if (response.statusCode == 200) {
       final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body['token'] as String;
+      return await _rememberTaskAccount(body);
     }
 
     final error = response.body.trim();
@@ -38,6 +39,16 @@ class AuthService {
     }
 
     throw Exception('Login failed. Try again');
+  }
+
+  Future<String> _rememberTaskAccount(Map<String, dynamic> body) async {
+    final token = body['token'] as String;
+    try {
+      await TaskAccountScope.remember(token, body['userId']);
+    } catch (_) {
+      // Authentication can continue without offline-task access.
+    }
+    return token;
   }
 
   Future<void> createUser(Map<String, dynamic> data) async {
@@ -72,7 +83,8 @@ class AuthService {
     }
 
     try {
-      final response = await http.get(_googleClientIdUri);
+      final response = await http.get(_googleClientIdUri)
+          .timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
         final clientId = decoded is Map<String, dynamic>
@@ -109,6 +121,9 @@ class AuthService {
 
   Future<GoogleSignIn> _googleSignInInstance() async {
     final clientId = await _fetchGoogleClientId();
+    if (clientId == null && !AppConfig.usesProductionGoogleAuth) {
+      throw StateError('Google sign-in is not configured for this QA backend.');
+    }
     final current = _googleSignIn;
     if (current != null && _cachedGoogleClientId == clientId) {
       return current;
@@ -134,7 +149,7 @@ class AuthService {
           (accessToken == null || accessToken.isEmpty)) {
         final backendClientId = await _fetchGoogleClientId();
         final backendHint = backendClientId == null
-            ? ' Heroku is missing GOOGLE_CLIENT_ID for the Google OAuth backend.'
+            ? ' This backend is missing GOOGLE_CLIENT_ID for Google OAuth.'
             : '';
         throw Exception(
           'Google did not return an ID token or access token.$backendHint\n'
@@ -143,7 +158,7 @@ class AuthService {
           '- The Android `applicationId` should be `com.ashasathi.frontend` and must match the OAuth client.\n'
           '- The OAuth client package name / SHA-1 / SHA-256 in Google Cloud does not match this build.\n'
           'The Android client ID from Google Cloud is not the same as the web/server client ID used for `serverClientId` and backend token validation.\n'
-          'If you are running web, provide `GOOGLE_WEB_CLIENT_ID` or set `GOOGLE_AUTH_BASE_URL` to the Heroku backend.'
+          'If you are running web, provide `GOOGLE_WEB_CLIENT_ID` or set `GOOGLE_AUTH_BASE_URL` to the Heroku backend.',
         );
       }
 
@@ -161,7 +176,7 @@ class AuthService {
 
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body) as Map<String, dynamic>;
-        return body['token'] as String;
+        return await _rememberTaskAccount(body);
       }
 
       final backendError = response.body.trim().isEmpty
@@ -195,7 +210,9 @@ class AuthService {
       throw Exception('GitHub login is not configured');
     }
 
-    final redirectUri = Uri.encodeComponent('${AppConfig.authBaseUrl}/github/callback');
+    final redirectUri = Uri.encodeComponent(
+      '${AppConfig.authBaseUrl}/github/callback',
+    );
     final url =
         'https://github.com/login/oauth/authorize'
         '?client_id=$clientId'

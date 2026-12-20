@@ -1,9 +1,12 @@
+enum FamilyDeletionStatus { pending, rejected, confirmed }
+
 class FamilyRecord {
   final int id;
   final String headOfFamily;
   final int numberOfMembers;
   final String familyAddress;
   final List<FamilyMemberRecord> patients;
+  final FamilyDeletionStatus? deletionStatus;
 
   FamilyRecord({
     required this.id,
@@ -11,7 +14,17 @@ class FamilyRecord {
     required this.numberOfMembers,
     required this.familyAddress,
     required this.patients,
+    this.deletionStatus,
   });
+
+  FamilyRecord withDeletionStatus(FamilyDeletionStatus? status) => FamilyRecord(
+    id: id,
+    headOfFamily: headOfFamily,
+    numberOfMembers: numberOfMembers,
+    familyAddress: familyAddress,
+    patients: patients,
+    deletionStatus: status,
+  );
 
   factory FamilyRecord.fromJson(Map<String, dynamic> json) {
     final patientsJson = json['patients'];

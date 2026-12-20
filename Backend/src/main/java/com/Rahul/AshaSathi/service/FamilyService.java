@@ -58,7 +58,7 @@ public class FamilyService {
         }
 
         try {
-            log.info("Registering family: {}", request.getFamilyInfo().getHeadOfFamily());
+            log.info("Registering family");
             
             // 1. Create family
             Family family = new Family();

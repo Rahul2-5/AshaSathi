@@ -1,3 +1,6 @@
+import '../offline/task_account_scope.dart';
+import 'login_provider.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:frontend/task/task_model.dart';
 import 'package:frontend/services/task_service.dart';
@@ -8,11 +11,7 @@ class TaskListState {
   final List<TaskModel> tasks;
   final String? error;
 
-  TaskListState({
-    this.loading = false,
-    this.tasks = const [],
-    this.error,
-  });
+  TaskListState({this.loading = false, this.tasks = const [], this.error});
 
   TaskListState copyWith({
     bool? loading,
@@ -29,118 +28,123 @@ class TaskListState {
 
 // ==================== TASK SERVICE PROVIDER ====================
 final taskServiceProvider = Provider<TaskService>((ref) {
-  return TaskService();
+  return TaskService(
+    isCurrentSession: (token) => ref.read(loginProvider).token == token,
+  );
 });
 
-// ==================== TASK LIST NOTIFIER ====================
 class TaskListNotifier extends StateNotifier<TaskListState> {
   final TaskService taskService;
+  final bool Function(String)? _isCurrentSession;
+  int _generation = 0;
+  String? _activeToken;
 
-  TaskListNotifier(this.taskService) : super(TaskListState());
+  TaskListNotifier(this.taskService, {bool Function(String)? isCurrentSession})
+    : _isCurrentSession = isCurrentSession,
+      super(TaskListState());
 
-  // 📥 Load today's tasks
+  void sessionChanged(String? token) {
+    if (!mounted || _activeToken == token) return;
+    _activeToken = token;
+    _generation++;
+    state = TaskListState();
+  }
+
+  bool _current(String token, int generation) =>
+      mounted &&
+      generation == _generation &&
+      _activeToken == token &&
+      (_isCurrentSession?.call(token) ?? true);
+
+  int? _begin(String token) {
+    if (!mounted || !(_isCurrentSession?.call(token) ?? true)) return null;
+    sessionChanged(token);
+    return _generation;
+  }
+
   Future<void> loadTasks(String token) async {
+    final generation = _begin(token);
+    if (generation == null) return;
     state = state.copyWith(loading: true);
-
     try {
       final tasks = await taskService.fetchTodayTasks(token);
-      state = TaskListState(loading: false, tasks: tasks);
-    } catch (e) {
-      // 🔴 DO NOT wipe tasks on offline error
-      state = state.copyWith(loading: false, error: e.toString());
+      if (_current(token, generation)) {
+        state = TaskListState(loading: false, tasks: tasks);
+      }
+    } on TaskSessionRequired {
+      if (_current(token, generation)) _signedOut();
+    } catch (_) {
+      if (_current(token, generation)) {
+        state = state.copyWith(loading: false, error: 'Could not load tasks.');
+      }
     }
   }
 
-  // ➕ Add a new task — optimistic update
+  void _signedOut() {
+    state = TaskListState(error: 'Sign in online to load tasks.');
+  }
+
   Future<void> addTask(TaskModel task, String token) async {
-    // ⚡ Instantly show the new task in the list (optimistic)
-    state = state.copyWith(tasks: [task, ...state.tasks]);
-    try {
-      await taskService.addTask(task, token);
-      // Silently sync from backend to get the real server ID
-      await loadTasks(token);
-    } catch (e) {
-      // Revert optimistic update on failure
-      state = state.copyWith(
-        tasks: state.tasks.where((t) => t.uuid != task.uuid).toList(),
-        error: e.toString(),
-      );
-      rethrow;
-    }
+    final generation = _begin(token);
+    if (generation == null) throw const TaskSessionRequired();
+    await _mutate(token, generation, () => taskService.addTask(task, token));
   }
 
-  // ❌ Delete a task by ID — optimistic update
   Future<void> deleteTask(int taskId, String token) async {
-    final previousTasks = state.tasks;
-    // ⚡ Remove instantly from UI
-    state = state.copyWith(
-      tasks: state.tasks.where((t) => t.id != taskId).toList(),
-    );
-    try {
-      await taskService.deleteTask(taskId, "", token);
-      // Silent background sync
-      loadTasks(token);
-    } catch (e) {
-      // Revert on failure
-      state = state.copyWith(tasks: previousTasks, error: e.toString());
-      rethrow;
-    }
+    await deleteTaskWithUuid(taskId, '', token);
   }
 
-  // 🔄 Update a task — optimistic update
   Future<void> updateTask(TaskModel task, String token) async {
-    final previousTasks = state.tasks;
-    // ⚡ Instantly reflect changes in the list
-    state = state.copyWith(
-      tasks: state.tasks.map((t) => t.uuid == task.uuid ? task : t).toList(),
-    );
-    try {
-      await taskService.updateTask(task, token);
-      // Silent background sync
-      loadTasks(token);
-    } catch (e) {
-      // Revert on failure
-      state = state.copyWith(tasks: previousTasks, error: e.toString());
-      rethrow;
-    }
+    final generation = _begin(token);
+    if (generation == null) throw const TaskSessionRequired();
+    await _mutate(token, generation, () => taskService.updateTask(task, token));
   }
 
-  // 🗑️ Delete task with UUID — optimistic update
   Future<bool> deleteTaskWithUuid(int taskId, String uuid, String token) async {
-    final previousTasks = state.tasks;
-    // ⚡ Remove instantly from UI
-    state = state.copyWith(
-      tasks: state.tasks.where((t) => t.uuid != uuid && t.id != taskId).toList(),
+    final generation = _begin(token);
+    if (generation == null) throw const TaskSessionRequired();
+    return _mutate(
+      token,
+      generation,
+      () => taskService.deleteTask(taskId, uuid, token),
     );
+  }
+
+  Future<T> _mutate<T>(
+    String token,
+    int generation,
+    Future<T> Function() action,
+  ) async {
     try {
-      final deleted = await taskService.deleteTask(taskId, uuid, token);
-      // Silent background sync
-      loadTasks(token);
-      return deleted;
-    } catch (e) {
-      // Revert on failure
-      state = state.copyWith(tasks: previousTasks, error: e.toString());
+      final result = await action();
+      if (_current(token, generation)) await loadTasks(token);
+      return result;
+    } on TaskSessionRequired {
+      if (_current(token, generation)) _signedOut();
       rethrow;
     }
   }
 
-  // 🔄 Refresh tasks
-  Future<void> refreshTasks(String token) async {
-    await loadTasks(token);
-  }
+  Future<void> refreshTasks(String token) => loadTasks(token);
 
-  // Clear error
   void clearError() {
     state = state.copyWith(error: null);
   }
 }
 
-// ==================== TASK LIST PROVIDER ====================
-final taskListProvider =
-    StateNotifierProvider<TaskListNotifier, TaskListState>((ref) {
-  final taskService = ref.watch(taskServiceProvider);
-  return TaskListNotifier(taskService);
-});
+final taskListProvider = StateNotifierProvider<TaskListNotifier, TaskListState>(
+  (ref) {
+    final notifier = TaskListNotifier(
+      ref.watch(taskServiceProvider),
+      isCurrentSession: (token) => ref.read(loginProvider).token == token,
+    );
+    ref.listen(
+      loginProvider.select((state) => state.token),
+      (_, token) => notifier.sessionChanged(token),
+    );
+    return notifier;
+  },
+);
 
 // ==================== COMPLETED TASKS PROVIDER ====================
 final completedTasksProvider = Provider<List<TaskModel>>((ref) {
@@ -161,7 +165,9 @@ final taskCountProvider = Provider<int>((ref) {
 });
 
 // ==================== TASK SEARCH PROVIDER ====================
-final taskSearchProvider = StateNotifierProvider<TaskSearchNotifier, String>((ref) {
+final taskSearchProvider = StateNotifierProvider<TaskSearchNotifier, String>((
+  ref,
+) {
   return TaskSearchNotifier();
 });
 
@@ -187,9 +193,11 @@ final filteredTasksProvider = Provider<List<TaskModel>>((ref) {
   }
 
   return taskState.tasks
-      .where((task) =>
-          task.title.toLowerCase().contains(searchQuery.toLowerCase()) ||
-          task.description.toLowerCase().contains(searchQuery.toLowerCase()))
+      .where(
+        (task) =>
+            task.title.toLowerCase().contains(searchQuery.toLowerCase()) ||
+            task.description.toLowerCase().contains(searchQuery.toLowerCase()),
+      )
       .toList();
 });
 
@@ -199,17 +207,9 @@ class TaskFilter {
   final String? priority; // 'low', 'medium', 'high'
   final String sortBy; // 'dueDate', 'priority', 'newest'
 
-  TaskFilter({
-    this.status,
-    this.priority,
-    this.sortBy = 'dueDate',
-  });
+  TaskFilter({this.status, this.priority, this.sortBy = 'dueDate'});
 
-  TaskFilter copyWith({
-    String? status,
-    String? priority,
-    String? sortBy,
-  }) {
+  TaskFilter copyWith({String? status, String? priority, String? sortBy}) {
     return TaskFilter(
       status: status ?? this.status,
       priority: priority ?? this.priority,
@@ -220,8 +220,8 @@ class TaskFilter {
 
 final taskFilterProvider =
     StateNotifierProvider<TaskFilterNotifier, TaskFilter>((ref) {
-  return TaskFilterNotifier();
-});
+      return TaskFilterNotifier();
+    });
 
 class TaskFilterNotifier extends StateNotifier<TaskFilter> {
   TaskFilterNotifier() : super(TaskFilter());
@@ -254,9 +254,13 @@ final searchedFilteredTasksProvider = Provider<List<TaskModel>>((ref) {
   // Apply search
   if (searchQuery.isNotEmpty) {
     filtered = filtered
-        .where((task) =>
-            task.title.toLowerCase().contains(searchQuery.toLowerCase()) ||
-            task.description.toLowerCase().contains(searchQuery.toLowerCase()))
+        .where(
+          (task) =>
+              task.title.toLowerCase().contains(searchQuery.toLowerCase()) ||
+              task.description.toLowerCase().contains(
+                searchQuery.toLowerCase(),
+              ),
+        )
         .toList();
   }
 

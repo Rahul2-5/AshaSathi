@@ -29,6 +29,7 @@ class PatientOfflineEntity {
   final int retryCount;
   final String? lastError;
   final String? baseHash;
+  final String? serverVersion;
   final String? conflictServerPayload;
 
   PatientOfflineEntity({
@@ -54,6 +55,7 @@ class PatientOfflineEntity {
     this.retryCount = 0,
     this.lastError,
     this.baseHash,
+    this.serverVersion,
     this.conflictServerPayload,
   })  : uuid = uuid ?? const Uuid().v4(),
         updatedAt = updatedAt ?? DateTime.now().millisecondsSinceEpoch;
@@ -100,6 +102,7 @@ class PatientOfflineEntity {
       retryCount: (map['retryCount'] as int?) ?? 0,
       lastError: map['lastError']?.toString(),
       baseHash: map['baseHash']?.toString(),
+      serverVersion: map['serverVersion'] as String?,
       conflictServerPayload: map['conflictServerPayload']?.toString(),
     );
   }
@@ -129,6 +132,7 @@ class PatientOfflineEntity {
       'retryCount': retryCount,
       'lastError': lastError,
       'baseHash': baseHash,
+      'serverVersion': serverVersion,
       'conflictServerPayload': conflictServerPayload,
     };
   }
@@ -147,6 +151,7 @@ class PatientOfflineEntity {
     int? retryCount,
     String? lastError,
     String? baseHash,
+    String? serverVersion,
     String? conflictServerPayload,
   }) {
     return PatientOfflineEntity(
@@ -172,6 +177,7 @@ class PatientOfflineEntity {
       retryCount: retryCount ?? this.retryCount,
       lastError: lastError ?? this.lastError,
       baseHash: baseHash ?? this.baseHash,
+      serverVersion: serverVersion ?? this.serverVersion,
       conflictServerPayload: conflictServerPayload ?? this.conflictServerPayload,
     );
   }

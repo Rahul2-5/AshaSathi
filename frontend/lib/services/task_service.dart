@@ -1,31 +1,62 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart';
+
 import 'package:frontend/config/app_config.dart';
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
-import '../task/task_model.dart';
 import '../offline/connectivity_service.dart';
+import '../offline/sync_status_offline.dart';
+import '../offline/task_account_scope.dart';
 import '../offline/task_offline_dao.dart';
 import '../offline/task_offline_entity.dart';
-import '../offline/sync_status_offline.dart';
+import '../task/task_model.dart';
 
 class TaskService {
   TaskService({
     String? baseUrl,
     ConnectivityService? connectivity,
     DateTime Function()? now,
+    bool Function(String)? isCurrentSession,
   }) : baseUrl = baseUrl ?? AppConfig.tasksBaseUrl,
        _connectivity = connectivity ?? ConnectivityService(),
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now,
+       _isCurrentSession = isCurrentSession;
 
   final String baseUrl;
-  final DateTime Function() _now;
-  String get _today => _now().toLocal().toIso8601String().substring(0, 10);
   final ConnectivityService _connectivity;
-  final TaskOfflineDao _offlineDao = TaskOfflineDao();
+  final DateTime Function() _now;
+  final bool Function(String)? _isCurrentSession;
+  static const _timeout = Duration(seconds: 15);
 
-  TaskModel _offlineToModel(TaskOfflineEntity task) => TaskModel(
+  String get _today => _now().toLocal().toIso8601String().substring(0, 10);
+  bool _active(String token) =>
+      token.isNotEmpty && (_isCurrentSession?.call(token) ?? true);
+
+  void _requireCurrent(String token) {
+    if (!_active(token)) throw const TaskSessionRequired();
+  }
+
+  Future<TaskOfflineDao> _accountDao(String token) async {
+    _requireCurrent(token);
+    final scope = await TaskAccountScope.forToken(token, tasksUrl: baseUrl);
+    _requireCurrent(token);
+    if (scope == null) throw const TaskSessionRequired();
+    return TaskOfflineDao(scope);
+  }
+
+  Future<void> _checkStatus(http.Response response, String token) async {
+    if (response.statusCode == 401 || response.statusCode == 403) {
+      await TaskAccountScope.reject(token, tasksUrl: baseUrl);
+      throw const TaskSessionRequired();
+    }
+  }
+
+  Map<String, String> _headers(String token) => {
+    'Content-Type': 'application/json',
+    'Authorization': 'Bearer $token',
+  };
+
+  TaskModel _model(TaskOfflineEntity task) => TaskModel(
     id: task.serverId,
     uuid: task.uuid,
     title: task.title,
@@ -34,43 +65,49 @@ class TaskService {
     createdDate: TaskModel.calendarDay(task.createdDate),
   );
 
-  Future<List<TaskModel>> _offlineTaskModels(String day) async {
-    final rows = await _offlineDao.getAllActive(calendarDay: day);
-    return rows.map(_offlineToModel).toList();
+  Future<List<TaskModel>> _saved(String token, String day) async {
+    final dao = await _accountDao(token);
+    final rows = await dao.getAllActive(calendarDay: day);
+    _requireCurrent(token);
+    return rows.map(_model).toList();
   }
 
-  // ================= FETCH TASKS =================
   Future<List<TaskModel>> fetchTodayTasks(String token) async {
+    _requireCurrent(token);
     final today = _today;
-    if (!await _connectivity.isOnline()) return _offlineTaskModels(today);
-
+    if (!await _connectivity.isOnline()) return _saved(token, today);
+    _requireCurrent(token);
     try {
       final response = await http
-          .get(
-            Uri.parse('$baseUrl/today'),
-            headers: {'Authorization': 'Bearer $token'},
-          )
-          .timeout(const Duration(seconds: 15));
-      if (response.statusCode != 200) return await _offlineTaskModels(today);
+          .get(Uri.parse('$baseUrl/today'), headers: _headers(token))
+          .timeout(_timeout);
+      await _checkStatus(response, token);
+      _requireCurrent(token);
+      if (response.statusCode != 200) return await _saved(token, today);
 
-      final List rows = jsonDecode(response.body);
-      final onlineTasks = <TaskModel>[];
+      final account = TaskAccountScope.accountHeader(response.headers);
+      if (account != null &&
+          await TaskAccountScope.remember(token, account, tasksUrl: baseUrl) ==
+              null) {
+        throw const TaskSessionRequired();
+      }
+      final dao = await _accountDao(token);
+      final rows = jsonDecode(response.body) as List;
+      final online = <TaskModel>[];
       for (final row in rows.whereType<Map<String, dynamic>>()) {
         try {
-          onlineTasks.add(TaskModel.fromJson(row));
+          online.add(TaskModel.fromJson(row));
         } on FormatException {
-          // Never assign a made-up ID or discard valid siblings.
-          continue;
+          // Keep valid siblings; never invent a server ID.
         }
       }
-      if (rows.isNotEmpty && onlineTasks.isEmpty) {
-        throw const FormatException('No usable task records');
-      }
-      final cached = <TaskOfflineEntity>[];
+      if (rows.isNotEmpty && online.isEmpty) return await _saved(token, today);
 
-      for (final task in onlineTasks) {
+      final cached = <TaskOfflineEntity>[];
+      for (final task in online) {
+        _requireCurrent(token);
         cached.add(
-          await _offlineDao.upsertSynced(
+          await dao.upsertSynced(
             TaskOfflineEntity(
               uuid: task.uuid,
               serverId: task.id,
@@ -84,267 +121,181 @@ class TaskService {
         );
       }
 
-      // Pull the latest queue after the network request. A GET is not an
-      // acknowledgement of edits or deletes, even if the same server ID exists.
-      final queue = await _offlineDao.getQueuedChanges();
-      final queueById = {
-        for (final task in queue)
-          if (task.serverId != null) task.serverId!: task,
+      final queue = await dao.getQueuedChanges();
+      final byId = {
+        for (final row in queue)
+          if (row.serverId != null) row.serverId!: row,
       };
-      final queueByUuid = {for (final task in queue) task.uuid: task};
+      final byUuid = {for (final row in queue) row.uuid: row};
       final visible = <String, TaskModel>{};
-
-      for (final task in cached) {
-        final row = queueById[task.serverId] ?? queueByUuid[task.uuid] ?? task;
-        if (row.syncStatus == SyncStatusOffline.deleted) continue;
-        visible[row.uuid] = _offlineToModel(row);
+      for (final row in cached) {
+        final latest = byId[row.serverId] ?? byUuid[row.uuid] ?? row;
+        if (latest.syncStatus != SyncStatusOffline.deleted) {
+          visible[latest.uuid] = _model(latest);
+        }
       }
-
-      final onlineKeys = visible.values.map(_taskKey).toSet();
-      final localCreates = queue
-          .where(
-            (task) =>
-                task.serverId == null &&
-                TaskModel.calendarDay(task.createdDate) == today &&
-                task.syncStatus == SyncStatusOffline.pending &&
-                !visible.containsKey(task.uuid),
-          )
-          .map(_offlineToModel)
-          .where((task) => !onlineKeys.contains(_taskKey(task)));
-
-      return [...localCreates, ...visible.values];
-    } catch (e) {
-      debugPrint('Error fetching tasks; using the offline cache');
-      return _offlineTaskModels(today);
+      final localCreates = queue.where(
+        (row) =>
+            row.serverId == null &&
+            TaskModel.calendarDay(row.createdDate) == today &&
+            row.syncStatus == SyncStatusOffline.pending &&
+            !visible.containsKey(row.uuid),
+      );
+      _requireCurrent(token);
+      return [...localCreates.map(_model), ...visible.values];
+    } on TaskSessionRequired {
+      rethrow; // An explicit denial must never expose the saved list.
+    } catch (_) {
+      return _saved(token, today);
     }
   }
 
   static Map<String, dynamic> _responseRow(http.Response response) {
     try {
-      final body = jsonDecode(response.body);
-      if (body is Map<String, dynamic>) return body;
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) return decoded;
     } on FormatException {
-      /* A successful request can have an empty body. */
+      // Some successful mutations have no response body.
     }
     return const {};
   }
 
-  // ================= ADD TASK =================
   Future<void> addTask(TaskModel task, String token) async {
-    final today = _today;
-    final writable = task.toJson();
-    final isOnline = await _connectivity.isOnline();
+    final dao = await _accountDao(token);
     final uuid = task.uuid.isNotEmpty ? task.uuid : const Uuid().v4();
-
-    debugPrint("Adding task: online=$isOnline");
-
-    // 🔴 OFFLINE → save to local storage
-    if (!isOnline) {
-      debugPrint("Saving task offline with UUID: $uuid");
+    final date = _today;
+    final entity = TaskOfflineEntity(
+      uuid: uuid,
+      title: task.title,
+      description: task.description,
+      status: task.status.code,
+      createdDate: date,
+    );
+    final online = await _connectivity.isOnline();
+    _requireCurrent(token);
+    if (online) {
+      http.Response? response;
       try {
-        await _offlineDao.insert(
-          TaskOfflineEntity(
-            uuid: uuid,
-            title: task.title,
-            description: task.description,
-            status: task.status.code,
-            createdDate: today,
-          ),
-        );
-        debugPrint("Task saved offline successfully");
-      } catch (e) {
-        debugPrint("Error saving offline: $e");
-        rethrow;
+        response = await http
+            .post(
+              Uri.parse(baseUrl),
+              headers: _headers(token),
+              body: jsonEncode(task.toJson()),
+            )
+            .timeout(_timeout);
+      } catch (_) {
+        // Preserve the attempted create in the verified account's queue.
       }
-      return;
-    }
-
-    // 🟢 ONLINE → send to backend
-    try {
-      debugPrint("Sending task to backend...");
-      final response = await http.post(
-        Uri.parse(baseUrl),
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": "Bearer $token",
-        },
-        body: jsonEncode(writable),
-      );
-
-      debugPrint("Task creation response: ${response.statusCode}");
-
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        debugPrint("Task created successfully on backend");
-
-        final body = _responseRow(response);
-        final serverId = int.tryParse('${body['id']}');
-        final createdDate = TaskModel.calendarDay(body['createdDate']) ?? today;
-
-        await _offlineDao.upsertSynced(
-          TaskOfflineEntity(
-            uuid: uuid,
-            serverId: serverId,
-            title: task.title,
-            description: task.description,
-            status: task.status.code,
-            createdDate: createdDate,
-          ),
-        );
-      } else {
-        debugPrint(
-          "Backend returned ${response.statusCode}, falling back to offline",
-        );
-        // Fallback: save offline if backend fails
-        await _offlineDao.insert(
-          TaskOfflineEntity(
-            uuid: uuid,
-            title: task.title,
-            description: task.description,
-            status: task.status.code,
-            createdDate: today,
-          ),
-        );
+      if (response != null) {
+        await _checkStatus(response, token);
+        if (response.statusCode == 200 || response.statusCode == 201) {
+          final row = _responseRow(response);
+          final id = int.tryParse('${row['id']}');
+          if (id != null && id > 0) {
+            await dao.upsertSynced(
+              TaskOfflineEntity(
+                uuid: uuid,
+                serverId: id,
+                title: task.title,
+                description: task.description,
+                status: task.status.code,
+                createdDate: TaskModel.calendarDay(row['createdDate']) ?? date,
+              ),
+            );
+            return;
+          }
+        }
       }
-    } catch (e) {
-      debugPrint("Error creating task online: $e, falling back to offline");
-      // Fallback: save offline if network error
-      await _offlineDao.insert(
-        TaskOfflineEntity(
-          uuid: uuid,
-          title: task.title,
-          description: task.description,
-          status: task.status.code,
-          createdDate: today,
-        ),
-      );
     }
+    await dao.insert(entity);
   }
 
-  // ================= UPDATE TASK =================
   Future<void> updateTask(TaskModel task, String token) async {
-    final writable = task.toJson();
-    final isOnline = await _connectivity.isOnline();
-
-    if (!isOnline) {
-      await _offlineDao.markUpdatedByUuid(
-        uuid: task.uuid,
-        title: task.title,
-        description: task.description,
-        status: task.status.code,
-      );
-      return;
-    }
-
-    if (task.id == null) {
-      await _offlineDao.markUpdatedByUuid(
-        uuid: task.uuid,
-        title: task.title,
-        description: task.description,
-        status: task.status.code,
-      );
-      return;
-    }
-
-    try {
-      final response = await http.put(
-        Uri.parse("$baseUrl/${task.id}"),
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": "Bearer $token",
-        },
-        body: jsonEncode(writable),
-      );
-
-      if (response.statusCode == 200 || response.statusCode == 204) {
-        await _offlineDao.upsertSynced(
-          TaskOfflineEntity(
-            uuid: task.uuid,
-            serverId: task.id,
-            title: task.title,
-            description: task.description,
-            status: task.status.code,
-            createdDate:
-                TaskModel.calendarDay(_responseRow(response)['createdDate']) ??
-                task.createdDate ??
-                '',
-          ),
-        );
-      } else {
-        await _offlineDao.markUpdatedByUuid(
-          uuid: task.uuid,
-          title: task.title,
-          description: task.description,
-          status: task.status.code,
-        );
-      }
-    } catch (_) {
-      await _offlineDao.markUpdatedByUuid(
-        uuid: task.uuid,
-        title: task.title,
-        description: task.description,
-        status: task.status.code,
-      );
-    }
-  }
-
-  // ================= DELETE TASK =================
-  Future<bool> deleteTask(int taskId, String uuid, String token) async {
-    final isOnline = await _connectivity.isOnline();
-
-    debugPrint("Deleting task: id=$taskId, uuid=$uuid, online=$isOnline");
-
-    // 📴 OFFLINE OR NO ID → mark for deletion locally
-    if (!isOnline || taskId == -1) {
-      debugPrint("Marking task for offline deletion");
+    final dao = await _accountDao(token);
+    final row = await dao.find(uuid: task.uuid, serverId: task.id);
+    if (row == null) throw const TaskSessionRequired();
+    final online = await _connectivity.isOnline();
+    _requireCurrent(token);
+    if (online && row.serverId != null) {
+      http.Response? response;
       try {
-        await _offlineDao.markDeletedByUuid(uuid);
-        debugPrint("Task marked for deletion locally");
-        return true;
-      } catch (e) {
-        debugPrint("Error marking task for deletion: $e");
-        rethrow;
+        response = await http
+            .put(
+              Uri.parse('$baseUrl/${row.serverId}'),
+              headers: _headers(token),
+              body: jsonEncode(task.toJson()),
+            )
+            .timeout(_timeout);
+      } catch (_) {
+        // Preserve the edit in the existing scoped row.
+      }
+      if (response != null) {
+        await _checkStatus(response, token);
+        if (response.statusCode == 200 || response.statusCode == 204) {
+          await dao.upsertSynced(
+            TaskOfflineEntity(
+              uuid: row.uuid,
+              serverId: row.serverId,
+              title: task.title,
+              description: task.description,
+              status: task.status.code,
+              createdDate:
+                  TaskModel.calendarDay(
+                    _responseRow(response)['createdDate'],
+                  ) ??
+                  row.createdDate,
+            ),
+          );
+          return;
+        }
       }
     }
-
-    // 🟢 ONLINE → try to delete from backend first
-    try {
-      debugPrint("Sending DELETE request to backend...");
-      final response = await http.delete(
-        Uri.parse("$baseUrl/$taskId"),
-        headers: {
-          "Authorization": "Bearer $token",
-          "Content-Type": "application/json",
-        },
-      );
-
-      debugPrint("Delete response status: ${response.statusCode}");
-
-      if (response.statusCode == 200 || response.statusCode == 204) {
-        // Hard delete from offline storage
-        debugPrint("Task deleted from backend, removing from offline storage");
-        await _offlineDao.hardDeleteByUuid(uuid);
-        return true;
-      } else {
-        debugPrint(
-          "Delete failed with status: ${response.statusCode}, marking for offline deletion",
-        );
-        // Fallback: mark for deletion locally
-        await _offlineDao.markDeletedByUuid(uuid);
-        return false;
-      }
-    } catch (e) {
-      debugPrint("Error deleting from backend: $e, falling back to offline");
-      // Fallback: mark for deletion locally if network error
-      await _offlineDao.markDeletedByUuid(uuid);
-      return false;
-    }
+    await dao.markUpdatedByUuid(
+      uuid: row.uuid,
+      title: task.title,
+      description: task.description,
+      status: task.status.code,
+    );
   }
 
-  String _taskKey(TaskModel task) {
-    final uuid = task.uuid.trim();
-    if (uuid.isNotEmpty && !RegExp(r'^\d+$').hasMatch(uuid)) {
-      return "uuid:$uuid";
+  Future<bool> deleteTask(int taskId, String uuid, String token) async {
+    final dao = await _accountDao(token);
+    final row = await dao.find(
+      uuid: uuid,
+      serverId: taskId > 0 ? taskId : null,
+    );
+    if (row == null) throw const TaskSessionRequired();
+    final online = await _connectivity.isOnline();
+    _requireCurrent(token);
+    if (row.serverId == null) {
+      await dao.hardDeleteByUuid(row.uuid);
+      return true;
     }
-    return "id:${task.id ?? -1}";
+    if (!online) {
+      await dao.markDeletedByUuid(row.uuid);
+      return true;
+    }
+    http.Response? response;
+    try {
+      response = await http
+          .delete(
+            Uri.parse('$baseUrl/${row.serverId}'),
+            headers: _headers(token),
+          )
+          .timeout(_timeout);
+    } catch (_) {
+      // Do not drop an unacknowledged delete.
+    }
+    if (response != null) {
+      await _checkStatus(response, token);
+      if (response.statusCode == 200 ||
+          response.statusCode == 204 ||
+          response.statusCode == 404) {
+        await dao.hardDeleteByUuid(row.uuid);
+        return true;
+      }
+    }
+    await dao.markDeletedByUuid(row.uuid);
+    return false;
   }
 }

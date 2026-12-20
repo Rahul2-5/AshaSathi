@@ -1,0 +1,6 @@
+# Copy to key.properties locally or use the ASHASATHI_SIGNING_* variables.
+# Never put a real keystore or its credentials in the repository.
+storeFile=
+storePassword=
+keyAlias=
+keyPassword=

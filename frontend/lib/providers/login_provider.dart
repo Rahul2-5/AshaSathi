@@ -1,26 +1,18 @@
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:frontend/services/auth_service.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+
+import '../services/auth_token_store.dart';
 
 class LoginState {
   final bool isLoading;
   final String? error;
   final String? token;
 
-  LoginState({
-    this.isLoading = false,
-    this.error,
-    this.token,
-  });
+  LoginState({this.isLoading = false, this.error, this.token});
 
-  LoginState copyWith({
-    bool? isLoading,
-    String? error,
-    String? token,
-  }) {
+  LoginState copyWith({bool? isLoading, String? error, String? token}) {
     return LoginState(
       isLoading: isLoading ?? this.isLoading,
       error: error,
@@ -38,12 +30,13 @@ final authServiceProvider = Provider<AuthService>((ref) {
 class LoginNotifier extends StateNotifier<LoginState> {
   final AuthService authService;
 
-  LoginNotifier(this.authService) : super(LoginState());
+  LoginNotifier(this.authService, {AuthTokenStore? tokenStore})
+    : _tokenStore = tokenStore ?? AuthTokenStore.current(),
+      super(LoginState());
 
-  Future<void> login({
-    required String email,
-    required String password,
-  }) async {
+  final AuthTokenStore _tokenStore;
+
+  Future<void> login({required String email, required String password}) async {
     state = state.copyWith(isLoading: true, error: null);
 
     try {
@@ -62,11 +55,7 @@ class LoginNotifier extends StateNotifier<LoginState> {
 
   Future<void> setToken(String token) async {
     await _saveToken(token);
-    state = state.copyWith(
-      token: token,
-      isLoading: false,
-      error: null,
-    );
+    state = state.copyWith(token: token, isLoading: false, error: null);
   }
 
   Future<void> logout() async {
@@ -132,44 +121,17 @@ class LoginNotifier extends StateNotifier<LoginState> {
     return savedToken;
   }
 
-  // The JWT is a bearer credential, so it lives in the OS keystore/keychain
-  // (encrypted at rest) rather than plain-text SharedPreferences.
-  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-  );
+  Future<void> _saveToken(String token) => _tokenStore.write(token);
 
-  Future<void> _saveToken(String token) async {
-    await _secureStorage.write(key: 'auth_token', value: token);
-  }
+  Future<String?> loadSavedToken() => _tokenStore.read();
 
-  Future<String?> loadSavedToken() async {
-    final token = await _secureStorage.read(key: 'auth_token');
-    if (token != null) {
-      return token;
-    }
-
-    // One-time migration: move any token previously stored in plain-text
-    // SharedPreferences into secure storage, then delete the insecure copy.
-    final prefs = await SharedPreferences.getInstance();
-    final legacyToken = prefs.getString('auth_token');
-    if (legacyToken != null && legacyToken.isNotEmpty) {
-      await _secureStorage.write(key: 'auth_token', value: legacyToken);
-      await prefs.remove('auth_token');
-      return legacyToken;
-    }
-    return null;
-  }
-
-  Future<void> _clearToken() async {
-    await _secureStorage.delete(key: 'auth_token');
-    // Also clear any legacy plain-text copy.
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('auth_token');
-  }
+  Future<void> _clearToken() => _tokenStore.clear();
 
   Future<void> initializeAuth() async {
     final savedToken = await loadSavedToken();
-    if (savedToken != null && savedToken.isNotEmpty && !_isJwtExpired(savedToken)) {
+    if (savedToken != null &&
+        savedToken.isNotEmpty &&
+        !_isJwtExpired(savedToken)) {
       state = state.copyWith(token: savedToken);
       return;
     }

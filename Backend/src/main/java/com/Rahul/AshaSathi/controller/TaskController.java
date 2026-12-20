@@ -1,5 +1,6 @@
 package com.Rahul.AshaSathi.controller;
 
+import com.Rahul.AshaSathi.dto.CreateTaskRequest;
 import com.Rahul.AshaSathi.dto.TaskResponse;
 import com.Rahul.AshaSathi.entity.Task;
 import com.Rahul.AshaSathi.entity.User;
@@ -18,6 +19,8 @@ import java.util.List;
 @PreAuthorize("isAuthenticated()")
 public class TaskController {
 
+    public static final String ACCOUNT_ID_HEADER = "X-AshaSathi-Account-Id";
+
     private final TaskService taskService;
     private final UserRepository userRepository;
 
@@ -27,16 +30,17 @@ public class TaskController {
     }
 
     @PostMapping
-    public ResponseEntity<Task> createTask(@RequestBody Task task) {
+    public ResponseEntity<Task> createTask(@RequestBody CreateTaskRequest request) {
         User user = getCurrentUser();
-        task.setUser(user);
-        return ResponseEntity.ok(taskService.createTask(task));
+        return ResponseEntity.ok(taskService.createTask(request, user));
     }
 
     @GetMapping("/today")
     public ResponseEntity<List<TaskResponse>> getTodayTasks() {
         User user = getCurrentUser();
-        return ResponseEntity.ok(taskService.getTodayTasks(user.getId()));
+        return ResponseEntity.ok()
+                .header(ACCOUNT_ID_HEADER, user.getId().toString())
+                .body(taskService.getTodayTasks(user.getId()));
     }
 
     @PutMapping("/{taskId}")

@@ -132,6 +132,12 @@ class PatientOfflineDao {
     return PatientOfflineEntity.fromMap(result.first);
   }
 
+  Future<PatientOfflineEntity?> getByUuid(String uuid) async {
+    final db = await _db;
+    final rows = await db.query('patients', where: 'uuid = ?', whereArgs: [uuid], limit: 1);
+    return rows.isEmpty ? null : PatientOfflineEntity.fromMap(rows.single);
+  }
+
   Future<int> getPendingCount() async {
     final db = await _db;
     final result = await db.rawQuery(
@@ -225,16 +231,17 @@ class PatientOfflineDao {
     return result.map(PatientOfflineEntity.fromMap).toList();
   }
 
-  Future<void> markSynced({
+  Future<bool> markSynced({
     required int localId,
     required int serverId,
     required int updatedAt,
     String? baseHash,
+    String? serverVersion,
     PatientOfflineEntity? expected,
     String? photoPath,
   }) async {
     final db = await _db;
-    await db.update(
+    final count = await db.update(
       'patients',
       {
         'syncStatus': SyncStatusOffline.synced,
@@ -244,6 +251,7 @@ class PatientOfflineDao {
         'retryCount': 0,
         'lastError': null,
         'baseHash': baseHash,
+        'serverVersion': serverVersion,
         'conflictServerPayload': null,
       },
       where: expected == null
@@ -254,6 +262,7 @@ class PatientOfflineDao {
         if (expected != null) ...[expected.updatedAt, expected.syncStatus],
       ],
     );
+    return count == 1;
   }
 
   /// Family members are cached in this table for offline display, but are
@@ -386,6 +395,7 @@ class PatientOfflineDao {
     required String phoneNumber,
     required String description,
     bool markPending = true,
+    String? expectedServerVersion,
     int? serverId,
   }) async {
     final db = await _db;
@@ -406,11 +416,16 @@ class PatientOfflineDao {
     await db.transaction((txn) async {
       final rows = await txn.query(
         'patients',
-        columns: ['syncStatus'],
+        columns: ['syncStatus', 'updatedAt'],
         where: 'uuid = ?',
         whereArgs: [uuid],
         limit: 1,
       );
+      if (rows.isEmpty || rows.first['syncStatus'] == SyncStatusOffline.deleted) {
+        throw StateError('Patient is no longer available for editing');
+      }
+      final previousClock = rows.first['updatedAt'] as int;
+      final clock = DateTime.now().millisecondsSinceEpoch;
       final preserveConflict =
           markPending &&
           rows.isNotEmpty &&
@@ -426,7 +441,8 @@ class PatientOfflineDao {
           'address': address,
           'phoneNumber': phoneNumber,
           'description': description,
-          'updatedAt': DateTime.now().millisecondsSinceEpoch,
+          'updatedAt': clock > previousClock ? clock : previousClock + 1,
+          'serverVersion': expectedServerVersion,
           'syncStatus': preserveConflict
               ? SyncStatusOffline.conflict
               : nextSyncStatus,
@@ -457,6 +473,7 @@ class PatientOfflineDao {
     int? serverId,
     required Map<String, dynamic> serverPayload,
     required String reason,
+    PatientOfflineEntity? expected,
   }) async {
     final db = await _db;
     await db.update(
@@ -469,12 +486,12 @@ class PatientOfflineDao {
         'retryCount': 0,
         'updatedAt': DateTime.now().millisecondsSinceEpoch,
       },
-      where: 'localId = ?',
-      whereArgs: [localId],
+      where: expected == null ? 'localId = ?' : 'localId = ? AND updatedAt = ? AND syncStatus = ?',
+      whereArgs: [localId, if (expected != null) ...[expected.updatedAt, expected.syncStatus]],
     );
   }
 
-  Future<void> resolveConflictKeepServer({
+  Future<bool> resolveConflictKeepServer({
     required int localId,
     required int serverId,
     required String name,
@@ -486,9 +503,11 @@ class PatientOfflineDao {
     required String description,
     required String? photoPath,
     required String baseHash,
+    String? serverVersion,
+    required PatientOfflineEntity expected,
   }) async {
     final db = await _db;
-    await db.update(
+    final count = await db.update(
       'patients',
       {
         'serverId': serverId,
@@ -504,12 +523,14 @@ class PatientOfflineDao {
         'retryCount': 0,
         'lastError': null,
         'baseHash': baseHash,
+        'serverVersion': serverVersion,
         'conflictServerPayload': null,
         'updatedAt': DateTime.now().millisecondsSinceEpoch,
       },
-      where: 'localId = ?',
-      whereArgs: [localId],
+      where: 'localId = ? AND updatedAt = ? AND syncStatus = ?',
+      whereArgs: [localId, expected.updatedAt, expected.syncStatus],
     );
+    return count == 1;
   }
 
   Future<void> clearConflictAndSetPending(int localId) async {

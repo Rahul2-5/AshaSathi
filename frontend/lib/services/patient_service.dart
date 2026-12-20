@@ -13,6 +13,7 @@ import '../patient/patient_model.dart';
 import '../offline/connectivity_service.dart';
 import '../offline/draft_session_provenance.dart';
 import '../offline/family_cache_service.dart';
+import '../offline/family_deletion_service.dart';
 import '../offline/family_offline_service.dart';
 import '../offline/patient_offline_dao.dart';
 import '../offline/patient_offline_entity.dart';
@@ -28,6 +29,10 @@ class PatientRoster {
 }
 
 class PatientService {
+  PatientService({ConnectivityService? connectivity, FamilyDeletionService? familyDeletions})
+    : _connectivity = connectivity ?? ConnectivityService(),
+      _familyDeletions = familyDeletions ?? FamilyDeletionService(connectivity: connectivity);
+
   // SQLite predates per-user patient ownership. A previously cached server
   // record is eligible for offline display only if this exact session has
   // successfully received the exact ID and UUID together in /api/patients.
@@ -55,7 +60,8 @@ class PatientService {
 
   static String get baseUrl => AppConfig.patientsBaseUrl;
 
-  final ConnectivityService _connectivity = ConnectivityService();
+  final ConnectivityService _connectivity;
+  final FamilyDeletionService _familyDeletions;
   final PatientOfflineDao _offlineDao = PatientOfflineDao();
   final FamilyCacheService _familyCache = FamilyCacheService();
   final FamilyOfflineService _familyOfflineService = FamilyOfflineService();
@@ -164,6 +170,7 @@ class PatientService {
             expectedDeliveryDate: patient.expectedDeliveryDate,
             declinedHealthInfo: patient.declinedHealthInfo,
             diseases: patient.diseases,
+            serverVersion: patient.serverVersion,
             updatedAt: patient.updatedAt,
           ),
         );
@@ -208,6 +215,7 @@ class PatientService {
             expectedDeliveryDate: patient.expectedDeliveryDate,
             declinedHealthInfo: patient.declinedHealthInfo,
             diseases: patient.diseases,
+            serverVersion: patient.serverVersion,
             baseHash: patientSyncFingerprint(
               name: patient.name,
               gender: patient.gender,
@@ -270,6 +278,7 @@ class PatientService {
         expectedDeliveryDate: p.expectedDeliveryDate,
         declinedHealthInfo: p.declinedHealthInfo,
         diseases: p.diseases,
+        serverVersion: p.serverVersion,
         updatedAt:
             p.updatedAt, // ✅ Include timestamp for sorting recent patients
       );
@@ -526,6 +535,21 @@ class PatientService {
   }
 
   Future<List<FamilyRecord>> getFamilies(String token) async {
+    final families = await _readFamilies(token);
+    final deletions = await _familyDeletions.statesFor(token);
+    return [
+      for (final family in families)
+        if (deletions[family.id] != FamilyDeletionStatus.confirmed)
+          family.withDeletionStatus(deletions[family.id]),
+    ];
+  }
+
+  Future<({bool changed, bool complete})> syncPendingFamilyDeletions(
+    String token, {
+    required bool Function() isSessionCurrent,
+  }) => _familyDeletions.retryPending(token, isSessionCurrent: isSessionCurrent);
+
+  Future<List<FamilyRecord>> _readFamilies(String token) async {
     final scope = DraftSessionProvenance.scopeId(token);
     if (scope == null) return [];
     final isOnline = await _connectivity.isOnline();
@@ -617,6 +641,14 @@ class PatientService {
         throw Exception('Failed to load families: ${response.statusCode}');
       }
 
+      final ownershipVersion =
+          response.headers[FamilyCacheService.strictRosterHeader];
+      if (ownershipVersion != FamilyCacheService.strictRosterVersion) {
+        // Old servers and legacy cache rows are not proof of family ownership.
+        // The catch below can still show verified offline rows and local drafts.
+        throw StateError('Family ownership could not be confirmed by the server.');
+      }
+
       final decoded = jsonDecode(response.body);
       if (decoded is! List) {
         return pendingOfflineFamilies; // At least return pending offline
@@ -640,7 +672,11 @@ class PatientService {
       }
       final backendFamilies = deduplicatedBackend.values.toList();
 
-      await _familyCache.saveFamilies(backendFamilies, scope: scope);
+      await _familyCache.saveFamilies(
+        backendFamilies,
+        scope: scope,
+        ownershipVersion: ownershipVersion!,
+      );
 
       // 🔗 MERGE: Backend families + any remaining pending that haven't synced
       final merged = <FamilyRecord>[...backendFamilies];
@@ -719,50 +755,29 @@ class PatientService {
     );
   }
 
-  Future<bool> deleteFamily({
+  Future<FamilyDeletionStatus> deleteFamily({
     required int familyId,
     required String token,
+    required bool Function() isSessionCurrent,
+    void Function()? onQueued,
   }) async {
-    final scope = DraftSessionProvenance.scopeId(token);
-    if (scope == null) return false;
-    if (familyId < 0) {
+    if (!isSessionCurrent() || token.isEmpty) return FamilyDeletionStatus.rejected;
+    if (familyId < -1) {
       final localId = -familyId - 1;
       if (!await DraftSessionProvenance.owns(
-          token, DraftSessionProvenance.familyKey(localId))) {
-        return false;
+          token, DraftSessionProvenance.familyKey(localId)) ||
+          !isSessionCurrent()) {
+        return FamilyDeletionStatus.rejected;
       }
       await _familyOfflineService.deletePendingFamily(localId);
-      return true;
+      return FamilyDeletionStatus.confirmed;
     }
-    try {
-      final isOnline = await _connectivity.isOnline();
-      if (!isOnline) {
-        await _familyCache.removeFamilyById(familyId, scope: scope);
-        debugPrint(
-          'Offline family delete applied to cache for familyId=$familyId',
-        );
-        return true;
-      }
-
-      final response = await http
-          .delete(
-            Uri.parse('${AppConfig.apiBaseUrl}/api/families/$familyId'),
-            headers: {
-              'Authorization': 'Bearer $token',
-              'Content-Type': 'application/json',
-            },
-          )
-          .timeout(const Duration(seconds: 30));
-
-      final success = response.statusCode == 200 || response.statusCode == 204;
-      if (success) {
-        await _familyCache.removeFamilyById(familyId, scope: scope);
-      }
-      return success;
-    } catch (e, stackTrace) {
-      debugPrint('Error deleting family: $e\n$stackTrace');
-      return false;
-    }
+    return _familyDeletions.request(
+      id: familyId,
+      token: token,
+      isSessionCurrent: isSessionCurrent,
+      onQueued: onQueued,
+    );
   }
 
   // Delete patient by ID from backend

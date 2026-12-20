@@ -609,7 +609,13 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
                                 ),
                               ),
                               subtitle: Text(
-                                '${family.patients.length} members',
+                                [
+                                  '${family.patients.length} members',
+                                  if (family.deletionStatus == FamilyDeletionStatus.pending)
+                                    context.l10n.tr('family.deletionPending'),
+                                  if (family.deletionStatus == FamilyDeletionStatus.rejected)
+                                    context.l10n.tr('family.deletionNotConfirmed'),
+                                ].join('\n'),
                                 style: TextStyle(
                                   color: isDark
                                       ? const Color(0xFF9FB0C0)
@@ -683,6 +689,12 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
                                             return;
                                           }
 
+                                          final currentToken = await ref
+                                              .read(loginProvider.notifier)
+                                              .getValidToken();
+                                          if (!context.mounted || currentToken != token) {
+                                            return;
+                                          }
                                           final deleted = await ref
                                               .read(familyListProvider.notifier)
                                               .deleteFamily(
@@ -692,11 +704,17 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
 
                                           if (!context.mounted) return;
 
-                                          if (deleted) {
+                                          if (ref.read(loginProvider).token != token) return;
+                                          if (deleted == FamilyDeletionStatus.confirmed) {
                                             AppSnackbar.success(
                                               context,
-                                              context.l10n
-                                                  .tr('family.deleted'),
+                                              context.l10n.tr('family.deleted'),
+                                            );
+                                          } else if (deleted == FamilyDeletionStatus.pending) {
+                                            ScaffoldMessenger.of(context).showSnackBar(
+                                              SnackBar(content: Text(
+                                                context.l10n.tr('family.deletionPending'),
+                                              )),
                                             );
                                           } else {
                                             AppSnackbar.error(
@@ -713,11 +731,15 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
                                           child: Text(context.l10n
                                               .tr('family.viewDetails')),
                                         ),
-                                        PopupMenuItem<String>(
-                                          value: 'delete',
-                                          child: Text(context.l10n
-                                              .tr('family.delete')),
-                                        ),
+                                        if (family.deletionStatus != FamilyDeletionStatus.pending)
+                                          PopupMenuItem<String>(
+                                            value: 'delete',
+                                            child: Text(context.l10n.tr(
+                                              family.deletionStatus == FamilyDeletionStatus.rejected
+                                                  ? 'family.retryDeletion'
+                                                  : 'family.delete',
+                                            )),
+                                          ),
                                       ],
                                     ),
                                   ],

@@ -1,18 +1,21 @@
 import 'package:sqflite/sqflite.dart';
+
 import 'app_database_offline.dart';
 import 'task_offline_entity.dart';
 import 'sync_status_offline.dart';
 
 class TaskOfflineDao {
+  TaskOfflineDao(this.accountScope);
+
+  final String accountScope;
   final AppDatabaseOffline _db = AppDatabaseOffline();
 
   Future<int> insert(TaskOfflineEntity task) async {
     final db = await _db.database;
-    return await db.insert(
-      AppDatabaseOffline.taskTable,
-      task.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    return await db.insert(AppDatabaseOffline.scopedTaskTable, {
+      ...task.toMap(),
+      'accountScope': accountScope,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<TaskOfflineEntity> upsertSynced(
@@ -20,22 +23,22 @@ class TaskOfflineDao {
     bool fromRefresh = false,
   }) async {
     final db = await _db.database;
-    const table = AppDatabaseOffline.taskTable;
+    const table = AppDatabaseOffline.scopedTaskTable;
     return db.transaction((txn) async {
       final byServerId = task.serverId == null
           ? <Map<String, Object?>>[]
           : await txn.query(
               table,
-              where: 'serverId = ?',
-              whereArgs: [task.serverId],
+              where: 'accountScope = ? AND serverId = ?',
+              whereArgs: [accountScope, task.serverId],
               limit: 1,
             );
       final matches = byServerId.isNotEmpty
           ? byServerId
           : await txn.query(
               table,
-              where: 'uuid = ?',
-              whereArgs: [task.uuid],
+              where: 'accountScope = ? AND uuid = ?',
+              whereArgs: [accountScope, task.uuid],
               limit: 1,
             );
       final existing = matches.isEmpty ? null : matches.first;
@@ -47,6 +50,7 @@ class TaskOfflineDao {
 
       final payload = {
         ...task.toMap(),
+        'accountScope': accountScope,
         // A server GET may only have a numeric ID. Don't change the ID that
         // offline edits and deletes use to address the existing SQLite row.
         if (existing != null) 'uuid': existing['uuid'],
@@ -66,8 +70,8 @@ class TaskOfflineDao {
       await txn.update(
         table,
         payload,
-        where: 'localId = ?',
-        whereArgs: [existing['localId']],
+        where: 'accountScope = ? AND localId = ?',
+        whereArgs: [accountScope, existing['localId']],
       );
       return TaskOfflineEntity.fromMap({
         ...payload,
@@ -76,13 +80,28 @@ class TaskOfflineDao {
     });
   }
 
+  Future<TaskOfflineEntity?> find({String? uuid, int? serverId}) async {
+    if ((uuid == null || uuid.isEmpty) && serverId == null) return null;
+    final byServerId = serverId != null;
+    final db = await _db.database;
+    final rows = await db.query(
+      AppDatabaseOffline.scopedTaskTable,
+      where: byServerId
+          ? 'accountScope = ? AND serverId = ?'
+          : 'accountScope = ? AND uuid = ?',
+      whereArgs: [accountScope, if (byServerId) serverId else uuid],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : TaskOfflineEntity.fromMap(rows.single);
+  }
+
   /// Read pending edits and tombstones together as one SQLite snapshot.
   Future<List<TaskOfflineEntity>> getQueuedChanges() async {
     final db = await _db.database;
     final rows = await db.query(
-      AppDatabaseOffline.taskTable,
-      where: 'syncStatus != ?',
-      whereArgs: [SyncStatusOffline.synced],
+      AppDatabaseOffline.scopedTaskTable,
+      where: 'accountScope = ? AND syncStatus != ?',
+      whereArgs: [accountScope, SyncStatusOffline.synced],
     );
     return rows.map(TaskOfflineEntity.fromMap).toList();
   }
@@ -90,9 +109,9 @@ class TaskOfflineDao {
   Future<List<TaskOfflineEntity>> getPending() async {
     final db = await _db.database;
     final result = await db.query(
-      AppDatabaseOffline.taskTable,
-      where: 'syncStatus = ?',
-      whereArgs: [SyncStatusOffline.pending],
+      AppDatabaseOffline.scopedTaskTable,
+      where: 'accountScope = ? AND syncStatus = ?',
+      whereArgs: [accountScope, SyncStatusOffline.pending],
     );
 
     return result.map(TaskOfflineEntity.fromMap).toList();
@@ -101,10 +120,14 @@ class TaskOfflineDao {
   Future<List<TaskOfflineEntity>> getPendingOrUpdated() async {
     final db = await _db.database;
     final result = await db.query(
-      AppDatabaseOffline.taskTable,
-      where: 'syncStatus = ? OR syncStatus = ?',
-      whereArgs: [SyncStatusOffline.pending, SyncStatusOffline.updated],
-      orderBy: 'updatedAt ASC',
+      AppDatabaseOffline.scopedTaskTable,
+      where: 'accountScope = ? AND (syncStatus = ? OR syncStatus = ?)',
+      whereArgs: [
+        accountScope,
+        SyncStatusOffline.pending,
+        SyncStatusOffline.updated,
+      ],
+      orderBy: 'updatedAt ASC, localId ASC',
     );
 
     return result.map(TaskOfflineEntity.fromMap).toList();
@@ -113,10 +136,11 @@ class TaskOfflineDao {
   Future<List<TaskOfflineEntity>> getAllActive({String? calendarDay}) async {
     final db = await _db.database;
     final result = await db.query(
-      AppDatabaseOffline.taskTable,
+      AppDatabaseOffline.scopedTaskTable,
       where:
-          'syncStatus != ?${calendarDay == null ? '' : ' AND substr(createdDate, 1, 10) = ?'}',
+          'accountScope = ? AND syncStatus != ?${calendarDay == null ? '' : ' AND substr(createdDate, 1, 10) = ?'}',
       whereArgs: [
+        accountScope,
         SyncStatusOffline.deleted,
         if (calendarDay != null) calendarDay,
       ],
@@ -133,14 +157,14 @@ class TaskOfflineDao {
   }) async {
     final db = await _db.database;
     await db.update(
-      AppDatabaseOffline.taskTable,
+      AppDatabaseOffline.scopedTaskTable,
       {
         'syncStatus': SyncStatusOffline.synced,
         'serverId': serverId,
         if (createdDate != null) 'createdDate': createdDate,
       },
-      where: 'localId = ?',
-      whereArgs: [localId],
+      where: 'accountScope = ? AND localId = ?',
+      whereArgs: [accountScope, localId],
     );
   }
 
@@ -152,9 +176,9 @@ class TaskOfflineDao {
   }) async {
     final db = await _db.database;
     final existing = await db.query(
-      AppDatabaseOffline.taskTable,
-      where: 'uuid = ?',
-      whereArgs: [uuid],
+      AppDatabaseOffline.scopedTaskTable,
+      where: 'accountScope = ? AND uuid = ?',
+      whereArgs: [accountScope, uuid],
       limit: 1,
     );
 
@@ -168,7 +192,7 @@ class TaskOfflineDao {
         : SyncStatusOffline.updated;
 
     await db.update(
-      AppDatabaseOffline.taskTable,
+      AppDatabaseOffline.scopedTaskTable,
       {
         'title': title,
         'description': description,
@@ -176,8 +200,8 @@ class TaskOfflineDao {
         'syncStatus': nextSync,
         'updatedAt': DateTime.now().millisecondsSinceEpoch,
       },
-      where: 'uuid = ?',
-      whereArgs: [uuid],
+      where: 'accountScope = ? AND uuid = ?',
+      whereArgs: [accountScope, uuid],
     );
   }
 
@@ -185,13 +209,13 @@ class TaskOfflineDao {
   Future<void> markDeletedByUuid(String uuid) async {
     final db = await _db.database;
     await db.update(
-      AppDatabaseOffline.taskTable,
+      AppDatabaseOffline.scopedTaskTable,
       {
         'syncStatus': SyncStatusOffline.deleted,
         'updatedAt': DateTime.now().millisecondsSinceEpoch,
       },
-      where: 'uuid = ?',
-      whereArgs: [uuid],
+      where: 'accountScope = ? AND uuid = ?',
+      whereArgs: [accountScope, uuid],
     );
   }
 
@@ -199,9 +223,9 @@ class TaskOfflineDao {
   Future<void> hardDeleteByUuid(String uuid) async {
     final db = await _db.database;
     await db.delete(
-      AppDatabaseOffline.taskTable,
-      where: 'uuid = ?',
-      whereArgs: [uuid],
+      AppDatabaseOffline.scopedTaskTable,
+      where: 'accountScope = ? AND uuid = ?',
+      whereArgs: [accountScope, uuid],
     );
   }
 
@@ -209,9 +233,9 @@ class TaskOfflineDao {
   Future<List<TaskOfflineEntity>> getDeleted() async {
     final db = await _db.database;
     final result = await db.query(
-      AppDatabaseOffline.taskTable,
-      where: 'syncStatus = ?',
-      whereArgs: [SyncStatusOffline.deleted],
+      AppDatabaseOffline.scopedTaskTable,
+      where: 'accountScope = ? AND syncStatus = ?',
+      whereArgs: [accountScope, SyncStatusOffline.deleted],
     );
 
     return result.map(TaskOfflineEntity.fromMap).toList();
@@ -220,6 +244,10 @@ class TaskOfflineDao {
   /// Clear all offline task data
   Future<void> clearAllData() async {
     final db = await _db.database;
-    await db.delete(AppDatabaseOffline.taskTable);
+    await db.delete(
+      AppDatabaseOffline.scopedTaskTable,
+      where: 'accountScope = ?',
+      whereArgs: [accountScope],
+    );
   }
 }

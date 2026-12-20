@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../patient/patient_model.dart';
 import 'connectivity_service.dart';
 import 'draft_session_provenance.dart';
 import 'patient_offline_dao.dart';
@@ -189,6 +190,14 @@ class PatientSyncService {
           continue;
         }
 
+        if (!serverIndex.versionedWrites) {
+          await _dao.markRetryFailure(
+            localId: patient.localId!,
+            error: 'Waiting for a backend that supports safe patient updates',
+          );
+          allPendingSynced = false;
+          continue;
+        }
         if (patient.serverId != null) {
           final updateSynced = await _syncExistingPatientUpdate(
             token: token,
@@ -207,10 +216,11 @@ class PatientSyncService {
         if (matchedServerId != null) {
           final serverPayload = serverIndex.byIdPayload[matchedServerId]!;
           final serverHash = _hashFromServer(serverPayload);
-          if (serverHash != _hashFromLocal(patient)) {
+          if (!_sameCreate(patient, serverPayload)) {
             await _dao.markConflict(
               localId: patient.localId!,
               serverId: matchedServerId,
+              expected: patient,
               serverPayload: serverPayload,
               reason: 'Server version differs from this queued change',
             );
@@ -221,6 +231,7 @@ class PatientSyncService {
             localId: patient.localId!,
             serverId: matchedServerId,
             updatedAt: DateTime.now().millisecondsSinceEpoch,
+            serverVersion: Patient.wireVersion(serverPayload['updatedAt']),
             baseHash: serverHash,
             expected: patient,
           );
@@ -267,20 +278,30 @@ class PatientSyncService {
           continue;
         }
 
-        final body = jsonDecode(createRes.body);
-        final serverId = _parseServerId(body['id']);
-        if (serverId == null) {
-          debugPrint(
-            '[PatientSync] missing server id in create response for local ${patient.localId}',
-          );
+        final body = _verifiedSnapshot(createRes, patient);
+        if (body == null) {
           await _dao.markRetryFailure(
             localId: patient.localId!,
-            error: 'Create response missing server id',
+            error:
+                'Create acknowledgment did not identify this patient and version',
           );
           allPendingSynced = false;
           continue;
         }
-        debugPrint('[PatientSync] created patient serverId=$serverId');
+        final serverId = _parseServerId(body['id'])!;
+        // A replay can return an already-existing, subsequently edited record.
+        // Never treat that as confirmation of this draft's contents.
+        if (!_sameCreate(patient, body)) {
+          await _dao.markConflict(
+            localId: patient.localId!,
+            serverId: serverId,
+            expected: patient,
+            serverPayload: body,
+            reason: 'Saved server record differs from the queued registration',
+          );
+          allPendingSynced = false;
+          continue;
+        }
 
         // 2) If there's a local photo file, upload it to the server endpoint that accepts patientId
         final localPhotoPath = patient.photoPath;
@@ -350,6 +371,7 @@ class PatientSyncService {
           localId: patient.localId!,
           serverId: serverId,
           updatedAt: DateTime.now().millisecondsSinceEpoch,
+          serverVersion: Patient.wireVersion(body['updatedAt']),
           baseHash: _hashFromLocal(patient),
           expected: patient,
           photoPath: remotePhotoPath,
@@ -406,30 +428,97 @@ class PatientSyncService {
 
     final serverHash = _hashFromServer(serverPayload);
     final baseHash = (patient.baseHash ?? '').trim();
-    final localHash = _hashFromLocal(patient);
+    final seenVersion = patient.serverVersion;
+    final currentVersion = Patient.wireVersion(serverPayload['updatedAt']);
 
     // This also recovers a request that committed before the connection dropped.
-    if (serverHash.isNotEmpty && serverHash == localHash) {
-      await _dao.markSynced(
+    if (currentVersion != null && _sameEditable(patient, serverPayload)) {
+      return await _dao.markSynced(
         localId: localId,
         serverId: serverId,
         updatedAt: DateTime.now().millisecondsSinceEpoch,
         baseHash: serverHash,
+        serverVersion: currentVersion,
         expected: patient,
       );
-      return true;
     }
-    if (baseHash.isEmpty || baseHash != serverHash) {
+    if (seenVersion == null ||
+        currentVersion != seenVersion ||
+        baseHash.isEmpty ||
+        baseHash != serverHash) {
       await _dao.markConflict(
         localId: localId,
         serverPayload: serverPayload,
-        reason: baseHash.isEmpty
+        expected: patient,
+        reason: seenVersion == null || baseHash.isEmpty
             ? 'No previous server version is available'
             : 'Server record changed since your last sync',
       );
       return false;
     }
 
+    return _putVersioned(token, patient, serverPayload, seenVersion);
+  }
+
+  // A success, conflict, or replay is valid only for exactly this patient.
+  Map<String, dynamic>? _verifiedSnapshot(
+    http.Response res,
+    PatientOfflineEntity patient,
+  ) {
+    try {
+      final value = jsonDecode(utf8.decode(res.bodyBytes));
+      if (value is! Map<String, dynamic>) return null;
+      final id = _parseServerId(value['id']);
+      if (id == null ||
+          id <= 0 ||
+          (patient.serverId != null && patient.serverId != id) ||
+          _ServerPatientIndex.uuidOf(value, id) != patient.uuid ||
+          Patient.wireVersion(value['updatedAt']) == null) {
+        return null;
+      }
+      Patient.fromJson(
+        value,
+      ); // Do not persist a malformed conflict or acknowledgement.
+      return value;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  bool _sameEditable(PatientOfflineEntity local, Map<String, dynamic> wire) {
+    final row = _normalizedServerPayload(wire);
+    // Fingerprints are for legacy comparisons, not proof of a committed write:
+    // changing only case, punctuation or a field separator is still an edit.
+    return row != null &&
+        local.name == row.name &&
+        local.gender == row.gender &&
+        local.age == row.age &&
+        local.dateOfBirth == row.dateOfBirth &&
+        local.address == row.address &&
+        local.phoneNumber == row.phoneNumber &&
+        local.description == row.description;
+  }
+
+  bool _sameCreate(PatientOfflineEntity local, Map<String, dynamic> wire) {
+    if (!_sameEditable(local, wire)) return false;
+    final row = Patient.fromJson(wire);
+    return row.serverVersion != null &&
+        local.caste == row.caste &&
+        local.isPregnant == row.isPregnant &&
+        local.monthsOfPregnancy == row.monthsOfPregnancy &&
+        local.expectedDeliveryDate == row.expectedDeliveryDate &&
+        local.declinedHealthInfo == row.declinedHealthInfo &&
+        mapEquals(local.diseases, row.diseases);
+  }
+
+  Future<bool> _putVersioned(
+    String token,
+    PatientOfflineEntity patient,
+    Map<String, dynamic> source,
+    String version,
+  ) async {
+    final localId = patient.localId!;
+    final serverId = patient.serverId!;
     try {
       final res = await http
           .put(
@@ -439,6 +528,8 @@ class PatientSyncService {
               'Content-Type': 'application/json',
             },
             body: jsonEncode({
+              'expectedUpdatedAt': version,
+              'clientTempId': patient.uuid,
               'patientName': patient.name,
               'gender': patient.gender,
               'age': patient.age < 0 ? null : patient.age,
@@ -446,34 +537,63 @@ class PatientSyncService {
               'address': patient.address,
               'description': patient.description,
               'phoneNumber': patient.phoneNumber,
-              'clientTempId': patient.uuid,
-              'caste': serverPayload['caste'],
-              'isPregnant': serverPayload['isPregnant'],
-              'monthsOfPregnancy': serverPayload['monthsOfPregnancy'],
-              'expectedDeliveryDate': serverPayload['expectedDeliveryDate'],
-              'declinedHealthInfo': serverPayload['declinedHealthInfo'],
+              for (final key in [
+                'caste',
+                'isPregnant',
+                'monthsOfPregnancy',
+                'expectedDeliveryDate',
+                'declinedHealthInfo',
+              ])
+                key: source[key],
             }),
           )
           .timeout(_requestTimeout);
 
-      if (res.statusCode != 200) {
-        await _dao.markRetryFailure(
+      final confirmed = _verifiedSnapshot(res, patient);
+      if (res.statusCode == 409 || res.statusCode == 428) {
+        // Refresh only through the same account's owned roster. Never use
+        // an unrelated response as a conflict snapshot.
+        final current =
+            confirmed ??
+            (await _fetchServerPatientsIndex(token)).match(patient);
+        if (current == null) return false;
+        await _dao.markConflict(
           localId: localId,
-          error: 'Update failed (${res.statusCode})',
+          expected: patient,
+          serverPayload: current,
+          reason: 'Server version changed; review both versions',
         );
         return false;
       }
-
-      await _dao.markSynced(
+      if (res.statusCode != 200 || confirmed == null) {
+        await _dao.markRetryFailure(
+          localId: localId,
+          error: 'Update not acknowledged (${res.statusCode})',
+        );
+        return false;
+      }
+      if (!_sameEditable(patient, confirmed)) {
+        await _dao.markConflict(
+          localId: localId,
+          expected: patient,
+          serverPayload: confirmed,
+          reason: 'Returned record differs from this edit',
+        );
+        return false;
+      }
+      return await _dao.markSynced(
         localId: localId,
         serverId: serverId,
         updatedAt: DateTime.now().millisecondsSinceEpoch,
-        baseHash: _hashFromLocal(patient),
+        serverVersion: Patient.wireVersion(confirmed['updatedAt']),
+        baseHash: _hashFromServer(confirmed),
         expected: patient,
       );
-      return true;
-    } catch (e) {
-      await _dao.markRetryFailure(localId: localId, error: 'Update error: $e');
+    } catch (_) {
+      await _dao.markRetryFailure(
+        localId: localId,
+        error: 'Patient update was not confirmed',
+      );
       return false;
     }
   }
@@ -481,6 +601,7 @@ class PatientSyncService {
   Future<void> resolveConflictKeepLocal({
     required int localId,
     required String token,
+    PatientOfflineEntity? reviewed,
   }) async {
     final patient = await _dao.getByLocalId(localId);
     if (patient == null ||
@@ -489,15 +610,30 @@ class PatientSyncService {
       throw Exception('Conflict item not found');
     }
 
+    if (reviewed != null &&
+        (patient.uuid != reviewed.uuid ||
+            patient.updatedAt != reviewed.updatedAt ||
+            patient.conflictServerPayload != reviewed.conflictServerPayload ||
+            patient.description != reviewed.description)) {
+      throw StateError(
+        'This conflict changed after you opened it. Review it again.',
+      );
+    }
     if (!await _owned(token, patient)) throw StateError('Conflict unavailable');
-    final latest = (await _fetchServerPatientsIndex(token)).match(patient);
+    final index = await _fetchServerPatientsIndex(token);
+    if (!index.versionedWrites) {
+      throw StateError('The backend does not support safe updates yet');
+    }
+    final latest = index.match(patient);
     if (latest == null) throw StateError('Server record is unavailable');
     final previous = jsonDecode(patient.conflictServerPayload ?? '{}');
     if (previous is! Map<String, dynamic> ||
-        jsonEncode(previous) != jsonEncode(latest)) {
+        Patient.wireVersion(previous['updatedAt']) == null ||
+        !mapEquals(previous, latest)) {
       await _dao.markConflict(
         localId: localId,
         serverPayload: latest,
+        expected: patient,
         reason: 'Server record changed since this conflict was detected',
       );
       await refreshSyncStatus(token: token);
@@ -506,46 +642,18 @@ class PatientSyncService {
       );
     }
 
-    final res = await http
-        .put(
-          Uri.parse('$baseUrl/api/patients/${patient.serverId}'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-          },
-          body: jsonEncode({
-            'patientName': patient.name,
-            'gender': patient.gender,
-            'age': patient.age < 0 ? null : patient.age,
-            'dateOfBirth': patient.dateOfBirth,
-            'address': patient.address,
-            'description': patient.description,
-            'phoneNumber': patient.phoneNumber,
-            'clientTempId': patient.uuid,
-            'caste': latest['caste'],
-            'isPregnant': latest['isPregnant'],
-            'monthsOfPregnancy': latest['monthsOfPregnancy'],
-            'expectedDeliveryDate': latest['expectedDeliveryDate'],
-            'declinedHealthInfo': latest['declinedHealthInfo'],
-          }),
-        )
-        .timeout(_requestTimeout);
-
-    if (res.statusCode != 200) {
-      await _dao.markRetryFailure(
-        localId: localId,
-        error: 'Conflict resolve failed (${res.statusCode})',
-      );
-      throw Exception('Unable to keep local changes (${res.statusCode})');
-    }
-
-    await _dao.markSynced(
-      localId: localId,
-      serverId: patient.serverId!,
-      updatedAt: DateTime.now().millisecondsSinceEpoch,
-      baseHash: _hashFromLocal(patient),
-      expected: patient,
+    final ok = await _putVersioned(
+      token,
+      patient,
+      latest,
+      previous['updatedAt'] as String,
     );
+    if (!ok) {
+      await refreshSyncStatus(token: token);
+      throw StateError(
+        'Changes were not confirmed. Review the saved conflict before retrying.',
+      );
+    }
     syncRevision.value = syncRevision.value + 1;
     await refreshSyncStatus(token: token);
   }
@@ -553,12 +661,22 @@ class PatientSyncService {
   Future<void> resolveConflictKeepServer({
     required int localId,
     required String token,
+    PatientOfflineEntity? reviewed,
   }) async {
     final patient = await _dao.getByLocalId(localId);
     if (patient == null || patient.syncStatus != SyncStatusOffline.conflict) {
       throw Exception('Conflict item not found');
     }
 
+    if (reviewed != null &&
+        (patient.uuid != reviewed.uuid ||
+            patient.updatedAt != reviewed.updatedAt ||
+            patient.conflictServerPayload != reviewed.conflictServerPayload ||
+            patient.description != reviewed.description)) {
+      throw StateError(
+        'This conflict changed after you opened it. Review it again.',
+      );
+    }
     if (!await _owned(token, patient)) throw StateError('Conflict unavailable');
     final payloadRaw = (patient.conflictServerPayload ?? '').trim();
     if (payloadRaw.isEmpty) {
@@ -575,7 +693,8 @@ class PatientSyncService {
       throw Exception('Invalid server record');
     }
 
-    await _dao.resolveConflictKeepServer(
+    final kept = await _dao.resolveConflictKeepServer(
+      expected: patient,
       localId: localId,
       serverId: normalized.serverId,
       name: normalized.name,
@@ -587,7 +706,9 @@ class PatientSyncService {
       description: normalized.description,
       photoPath: normalized.photoPath,
       baseHash: _hashFromServer(decoded),
+      serverVersion: Patient.wireVersion(decoded['updatedAt']),
     );
+    if (!kept) throw StateError('The local draft changed; review it again.');
     syncRevision.value = syncRevision.value + 1;
     await refreshSyncStatus(token: token);
   }
@@ -623,7 +744,15 @@ class PatientSyncService {
       byId[id] = row;
       byUuid[_ServerPatientIndex.uuidOf(row, id)] = id;
     }
-    return _ServerPatientIndex(byUuid: byUuid, byIdPayload: byId);
+    return _ServerPatientIndex(
+      byUuid: byUuid,
+      byIdPayload: byId,
+      versionedWrites: res.headers.entries.any(
+        (header) =>
+            header.key.toLowerCase() == 'x-ashasathi-patient-write-version' &&
+            header.value.trim() == '1',
+      ),
+    );
   }
 
   String _hashFromLocal(PatientOfflineEntity patient) {
@@ -751,7 +880,12 @@ class PatientSyncService {
 }
 
 class _ServerPatientIndex {
-  const _ServerPatientIndex({required this.byUuid, required this.byIdPayload});
+  const _ServerPatientIndex({
+    required this.byUuid,
+    required this.byIdPayload,
+    required this.versionedWrites,
+  });
+  final bool versionedWrites;
 
   static String uuidOf(Map<String, dynamic> row, int id) {
     final keys = [row['uuid'], row['clientTempId']].whereType<String>();

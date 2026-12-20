@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../patient/family_model.dart';
 import '../services/patient_service.dart';
+import 'login_provider.dart';
 
 class FamilyListState {
   final bool loading;
@@ -18,11 +19,12 @@ class FamilyListState {
     bool? loading,
     List<FamilyRecord>? families,
     String? error,
+    bool clearError = false,
   }) {
     return FamilyListState(
       loading: loading ?? this.loading,
       families: families ?? this.families,
-      error: error ?? this.error,
+      error: clearError ? null : (error ?? this.error),
     );
   }
 }
@@ -30,7 +32,14 @@ class FamilyListState {
 final familyListProvider =
     StateNotifierProvider<FamilyListNotifier, FamilyListState>((ref) {
   final patientService = ref.watch(familyPatientServiceProvider);
-  return FamilyListNotifier(patientService);
+  final notifier = FamilyListNotifier(
+    patientService,
+    isSessionCurrent: (token) => ref.read(loginProvider).token == token,
+  );
+  ref.listen(loginProvider.select((state) => state.token), (_, _) {
+    notifier.clear();
+  });
+  return notifier;
 });
 
 final familyPatientServiceProvider = Provider<PatientService>((ref) {
@@ -40,7 +49,21 @@ final familyPatientServiceProvider = Provider<PatientService>((ref) {
 class FamilyListNotifier extends StateNotifier<FamilyListState> {
   final PatientService patientService;
 
-  FamilyListNotifier(this.patientService) : super(FamilyListState());
+  final bool Function(String)? isSessionCurrent;
+  int _readGeneration = 0;
+  String? _loadedToken;
+
+  FamilyListNotifier(this.patientService, {this.isSessionCurrent})
+    : super(FamilyListState());
+
+  void clear() {
+    ++_readGeneration;
+    _loadedToken = null;
+    state = FamilyListState();
+  }
+
+  bool _isCurrent(String token) =>
+      mounted && (isSessionCurrent?.call(token) ?? true);
 
   // 📥 Initialize: Service handles offline caching automatically
   // Calling this routes through the service which loads cached + pending families if offline
@@ -50,12 +73,19 @@ class FamilyListNotifier extends StateNotifier<FamilyListState> {
 
   // 📥 Load all families (service handles offline logic)
   Future<void> loadFamilies(String token) async {
-    state = state.copyWith(loading: true, error: null);
+    if (!_isCurrent(token)) return;
+    final generation = ++_readGeneration;
+    state = _loadedToken == token
+        ? state.copyWith(loading: true, clearError: true)
+        : FamilyListState(loading: true);
+    _loadedToken = token;
 
     try {
       final families = await patientService.getFamilies(token);
+      if (!_isCurrent(token) || generation != _readGeneration) return;
       state = FamilyListState(loading: false, families: families);
     } catch (e) {
+      if (!_isCurrent(token) || generation != _readGeneration) return;
       state = state.copyWith(
         loading: false,
         error: e.toString(),
@@ -63,29 +93,38 @@ class FamilyListNotifier extends StateNotifier<FamilyListState> {
     }
   }
 
-  Future<bool> deleteFamily({
+  Future<FamilyDeletionStatus> deleteFamily({
     required int familyId,
     required String token,
   }) async {
-    final previous = state.families;
-    state = state.copyWith(
-      families: previous.where((family) => family.id != familyId).toList(),
-      error: null,
-    );
-
-    final success = await patientService.deleteFamily(
-      familyId: familyId,
-      token: token,
-    );
-
-    if (!success) {
-      state = state.copyWith(
-        families: previous,
-        error: 'Failed to delete family.',
+    if (!_isCurrent(token)) return FamilyDeletionStatus.rejected;
+    try {
+      final result = await patientService.deleteFamily(
+        familyId: familyId,
+        token: token,
+        isSessionCurrent: () => _isCurrent(token),
+        onQueued: () {
+          if (_isCurrent(token)) {
+            _applyDeletion(familyId, FamilyDeletionStatus.pending);
+          }
+        },
       );
-      return false;
+      if (_isCurrent(token)) _applyDeletion(familyId, result);
+      return result;
+    } catch (_) {
+      return FamilyDeletionStatus.rejected;
     }
-
-    return true;
+  }
+  void _applyDeletion(int id, FamilyDeletionStatus result) {
+    ++_readGeneration; // Invalidate a roster read begun before deletion.
+    state = FamilyListState(
+      families: [
+        for (final family in state.families)
+          if (family.id != id)
+            family
+          else if (result != FamilyDeletionStatus.confirmed)
+            family.withDeletionStatus(result),
+      ],
+    );
   }
 }

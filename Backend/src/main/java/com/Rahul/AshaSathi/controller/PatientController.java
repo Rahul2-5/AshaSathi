@@ -20,6 +20,8 @@ import java.util.List;
 @PreAuthorize("isAuthenticated()")
 public class PatientController {
 
+    public static final String WRITE_VERSION_HEADER = "X-AshaSathi-Patient-Write-Version";
+
     private final PatientService patientService;
     private final PatientRepository patientRepository;
     private final UserRepository userRepository;
@@ -38,7 +40,7 @@ public class PatientController {
     public ResponseEntity<Patient> createPatient(@RequestBody PatientRequest request) {
         User user = getCurrentUser();
         Patient savedPatient = patientService.savePatient(request, user);
-        return ResponseEntity.ok(savedPatient);
+        return ResponseEntity.ok().header(WRITE_VERSION_HEADER, "1").body(savedPatient);
     }
 
     @GetMapping("/recent")
@@ -46,13 +48,14 @@ public class PatientController {
         User user = getCurrentUser();
         List<Patient> patients = patientRepository
                 .findTop5ByUserIdOrderByUpdatedAtDesc(user.getId());
-        return ResponseEntity.ok(patients);
+        return ResponseEntity.ok().header(WRITE_VERSION_HEADER, "1").body(patients);
     }
 
     @GetMapping
-    public List<Patient> getAllPatients() {
+    public ResponseEntity<List<Patient>> getAllPatients() {
         User user = getCurrentUser();
-        return patientRepository.findByUserId(user.getId());
+        return ResponseEntity.ok().header(WRITE_VERSION_HEADER, "1")
+                .body(patientRepository.findByUserId(user.getId()));
     }
 
     @PutMapping("/{id}")
@@ -61,8 +64,13 @@ public class PatientController {
             @RequestBody PatientRequest request
     ) {
         User user = getCurrentUser();
-        Patient updated = patientService.updatePatient(id, request, user.getId());
-        return ResponseEntity.ok(updated);
+        try {
+            return ResponseEntity.ok().header(WRITE_VERSION_HEADER, "1")
+                    .body(patientService.updatePatient(id, request, user.getId()));
+        } catch (PatientService.PatientWriteConflict conflict) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).header(WRITE_VERSION_HEADER, "1")
+                    .body(conflict.getCurrent());
+        }
     }
 
     @DeleteMapping("/{id}")

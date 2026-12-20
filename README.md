@@ -195,3 +195,7 @@ GitHub: https://github.com/Rahul2-5
 ⭐ Final Note
 
 This project demonstrates real-world system design by solving healthcare challenges with an offline-first approach.
+
+## QA and release checks
+
+See [QA and Android signing](docs/QA_AND_RELEASE.md) for safe local setup, pull request CI and production signing.

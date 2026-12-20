@@ -3,6 +3,7 @@ package com.Rahul.AshaSathi.dto;
 import lombok.Data;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 
 @Data
 public class PatientRequest {
@@ -22,4 +23,5 @@ public class PatientRequest {
     private String photoPath;
     private String clientTempId;
     private String medicalConditions;
+    private LocalDateTime expectedUpdatedAt;
 }
